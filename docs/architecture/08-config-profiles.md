@@ -205,6 +205,7 @@ Every key works in the ini whether or not Settings shows it. Keys hot-reload unl
 | `panLeftVk`, `panRightVk`, `panUpVk`, `panDownVk` + `*Mods`, `panKeysOn` | Keyboard panning while zoomed |
 | `hideCursorVk`/`hideCursorMods`, `hideCursorOn` | Hide or show the pointer, zoomed or at 1x |
 | `cursorLockVk`/`cursorLockMods`, `cursorLockOn` | Inspect mode |
+| `fixedViewVk`/`fixedViewMods`, `fixedViewOn` | Anchor to centre: toggle a zoomed view fixed on the screen centre (#512) |
 | `recenterVk`/`recenterMods` | Recentre the view on the cursor |
 | `quickZoomHotkeyMode`, `quickZoomModifier` (default Ctrl), `quickZoomVk`/`quickZoomMods`, `quickZoomDefault` (4.0) | Quick zoom: modifier + a zoom key (mode 0) or a dedicated hotkey (mode 1) toggles between 1x and the remembered level |
 | `noSwallowApps` | Exes where the keyboard hook is dropped |
