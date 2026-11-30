@@ -603,14 +603,16 @@ TEST_CASE("migration leaves nothing to do without a wheel setting, and drops an 
     CHECK(ReadIniValues(bad.text)["zoomWheelMods"] == "0");
 }
 TEST_CASE("extra-key switches default on; off clears the parsed bind but not the ini (#318)") {
-    const Config d = ParseConfig("panLeftVk=37\npanLeftMods=3\nhideCursorVk=112\ncursorLockVk=113\n");
-    CHECK(d.panKeysOn == 1); CHECK(d.hideCursorOn == 1); CHECK(d.cursorLockOn == 1);
+    const Config d = ParseConfig("panLeftVk=37\npanLeftMods=3\nhideCursorVk=112\ncursorLockVk=113\nfixedViewVk=114\nfixedViewMods=1\n");
+    CHECK(d.panKeysOn == 1); CHECK(d.hideCursorOn == 1); CHECK(d.cursorLockOn == 1); CHECK(d.fixedViewOn == 1);
     CHECK(d.panLeftVk == 37); CHECK(d.hideCursorVk == 112); CHECK(d.cursorLockVk == 113);
+    CHECK(d.fixedViewVk == 114); CHECK(d.fixedViewMods == 1);
     const std::string ini = "panLeftVk=37\npanLeftMods=3\npanRightVk=39\npanRightMods=3\npanUpVk=38\npanUpMods=3\n"
                             "panDownVk=40\npanDownMods=3\nhideCursorVk=112\nhideCursorMods=1\ncursorLockVk=113\n"
-                            "recenterVk=36\nrecenterMods=2\n";
-    const Config off = ParseConfig(ini + "panKeysOn=0\nhideCursorOn=0\ncursorLockOn=0\n");
-    CHECK(off.panKeysOn == 0); CHECK(off.hideCursorOn == 0); CHECK(off.cursorLockOn == 0);
+                            "recenterVk=36\nrecenterMods=2\nfixedViewVk=114\nfixedViewMods=1\n";
+    const Config off = ParseConfig(ini + "panKeysOn=0\nhideCursorOn=0\ncursorLockOn=0\nfixedViewOn=0\n");
+    CHECK(off.panKeysOn == 0); CHECK(off.hideCursorOn == 0); CHECK(off.cursorLockOn == 0); CHECK(off.fixedViewOn == 0);
+    CHECK(off.fixedViewVk == 0); CHECK(off.fixedViewMods == 0);
     CHECK(off.panLeftVk == 0); CHECK(off.panRightVk == 0); CHECK(off.panUpVk == 0); CHECK(off.panDownVk == 0);
     CHECK(off.panLeftMods == 0);
     CHECK(off.hideCursorVk == 0); CHECK(off.hideCursorMods == 0);
@@ -619,6 +621,12 @@ TEST_CASE("extra-key switches default on; off clears the parsed bind but not the
     // Each switch is independent.
     const Config one = ParseConfig(ini + "hideCursorOn=0\n");
     CHECK(one.hideCursorVk == 0); CHECK(one.panLeftVk == 37); CHECK(one.cursorLockVk == 113);
+    CHECK(one.fixedViewVk == 114);
+    const Config fx = ParseConfig(ini + "fixedViewOn=0\n");
+    CHECK(fx.fixedViewVk == 0); CHECK(fx.hideCursorVk == 112); CHECK(fx.cursorLockVk == 113);
+    CHECK(ParseConfig("fixedViewOn=0\nfixedViewVk=114\n").fixedViewVk == 0);
+    CHECK(ParseConfig("fixedViewVk=114\nfixedViewOn=2\n").fixedViewVk == 114);
+    CHECK(ParseConfig("fixedViewVk=8\n").fixedViewVk == 0);           // Backspace is never bound
     // Any non-zero value reads as on; the key may sit before or after the binding.
     CHECK(ParseConfig("panKeysOn=2\npanLeftVk=37\npanLeftMods=3\n").panLeftVk == 37);
     CHECK(ParseConfig("cursorLockOn=0\ncursorLockVk=113\n").cursorLockVk == 0);
@@ -657,6 +665,7 @@ TEST_CASE("MigrateWarmScale halves an old-scale warmth once and marks the file (
 TEST_CASE("the first-run ini carries the new keys and parses to the struct defaults (#318)") {
     const Config t = ParseConfig(DefaultIniText());
     CHECK(t.panKeysOn == 1); CHECK(t.hideCursorOn == 1); CHECK(t.cursorLockOn == 1);
+    CHECK(t.fixedViewOn == 1); CHECK(t.fixedViewVk == 0); CHECK(t.fixedViewMods == 0);
     CHECK(t.zoomWheelMods == 0);
 }
 
