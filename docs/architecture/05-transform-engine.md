@@ -145,7 +145,9 @@ gives it back. Rules (`src/transform/native_cursor.h`, tested):
 
 - On only where the view is a pure function of the pointer and no armed MPO wall is within a tick
   of the view (`NearWall`, a 64 source px margin: DWM's own pan is unclamped and could cross a wall
-  before Wind's next tick; above ~9.3x on a 3840 wide monitor, 15.8x on 2160 high).
+  before Wind's next tick; above ~9.3x on a 3840 wide monitor, 15.8x on 2160 high). A detached
+  view (tracking, keyboard pan, edge mode, Anchor to centre) is never a pure function of the
+  pointer, so centring is off there and Wind writes the view.
 - While on, Wind still writes every changed tick (win32k's copy feeds pointer-framework
   hit-testing) and each write is followed by a pixel-and-back nudge (`NudgeAfterWrite`); warm
   pulses stop. DWM keeps the factor of the write that follows a TRUE call, so every switch forces

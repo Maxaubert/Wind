@@ -47,6 +47,9 @@ TEST_CASE("global keys are exactly profile/onboarded/uiTheme/uiPalette/showAdvan
     CHECK_FALSE(IsGlobalProfileKey("panKeysOn"));   // the extra-key switches are per profile
     CHECK_FALSE(IsGlobalProfileKey("hideCursorOn"));
     CHECK_FALSE(IsGlobalProfileKey("cursorLockOn"));
+    CHECK_FALSE(IsGlobalProfileKey("fixedViewOn"));
+    CHECK_FALSE(IsGlobalProfileKey("fixedViewVk"));
+    CHECK_FALSE(IsGlobalProfileKey("fixedViewMods"));
     CHECK_FALSE(IsGlobalProfileKey("model"));
     CHECK_FALSE(IsGlobalProfileKey("zoomInVk"));
     CHECK_FALSE(IsGlobalProfileKey("maxLevel"));

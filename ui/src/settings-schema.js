@@ -54,6 +54,10 @@ export const groups = [
           vkKey: 'hideCursorVk', modsKey: 'hideCursorMods', onKey: 'hideCursorOn' },
         { key: '__cursorLock', type: 'keybind', label: 'Inspect mode', keywords: ['freeze', 'frozen', 'crosshair', 'tooltip', 'hover', 'look around', 'reticle', 'lock cursor', 'cursor lock', 'hotkey', 'shortcut', 'key'], desc: 'Freeze the pointer so you can look around',
           vkKey: 'cursorLockVk', modsKey: 'cursorLockMods', onKey: 'cursorLockOn' },
+        // Anchor to centre (#512): a scope for mouselook games. Toggles; the pointer stays free.
+        { key: '__fixedView', type: 'keybind', label: 'Anchor to centre', keywords: ['anchor', 'scope', 'sniper', 'aim', 'crosshair', 'centre', 'center', 'middle', 'fixed', 'lock view', 'freeze view', 'stop moving', 'still', 'game', 'shooter', 'fps', 'toggle', 'hotkey', 'shortcut', 'key'],
+          desc: 'Keep the zoomed view on the middle of the screen',
+          vkKey: 'fixedViewVk', modsKey: 'fixedViewMods', onKey: 'fixedViewOn' },
       ] },
     ] },
 

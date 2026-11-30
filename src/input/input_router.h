@@ -176,7 +176,7 @@ private:
     bool swallow_ = true;
     std::atomic<bool> hookActive_{false};   // true once the LL hook is installed (not WIND_NOHOOK)
     // Configured keyboard binds (VK codes; 0 = unbound). Atomic so the keyboard hook thread reads
-    // them race-free against setKeys() on the tick thread. hideCursor/quickZoom binds are NOT here:
+    // them race-free against setKeys() on the tick thread. hideCursor/fixedView/quickZoom binds are NOT here:
     // they use RegisterHotKey, which already suppresses the key from other apps.
     std::atomic<int> kbZoomInVk_{0};
     std::atomic<int> kbZoomInVk2_{0};

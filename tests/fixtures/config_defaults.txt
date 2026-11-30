@@ -48,6 +48,9 @@ zoomWheelMods	-	-	0
 panKeysOn	-	-	1
 hideCursorOn	-	-	1
 cursorLockOn	-	-	1
+fixedViewOn	-	-	1
+fixedViewVk	-	-	0
+fixedViewMods	-	-	0
 maxLevel	1	30	30
 zoomInSpeed	0.25	4	1.75
 zoomOutSpeed	0.25	4	1.75

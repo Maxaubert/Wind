@@ -123,6 +123,8 @@ test('meta keywords reach rows without their label words, incl. the centred-curs
   expect(keys('renderer')).toEqual(expect.arrayContaining(['model']));
   expect(keys('freeze')).toContain('__cursorLock');
   expect(keys('crosshair')).toContain('__cursorLock');
+  expect(keys('scope')).toContain('__fixedView');
+  expect(keys('anchor')[0]).toBe('__fixedView');
   expect(keys('arrows')).toContain('__pan');
   expect(keys('acceleration')).toContain('smoothZoomAccel');
   expect(keys('momentum')).toEqual(expect.arrayContaining(['zoomEaseOutMs']));

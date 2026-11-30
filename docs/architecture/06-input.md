@@ -14,7 +14,7 @@ hooks. The code is `src/input/input_router.*`, the `WM_INPUT` handling in `src/c
 | `WH_MOUSE_LL` (`MouseProc`) | Mouse button and click binds, wheel binds, Inspect click interception | The only user-mode way to swallow a mouse event |
 | `WH_KEYBOARD_LL` (`KbProc`) | Keyboard binds: down-state and swallowing | Same for keys; also the authority for bound-key state, since a swallowed key never reaches `GetAsyncKeyState` |
 | Raw Input (`RIDEV_INPUTSINK`, `WM_INPUT` in `WndProc`) | HID mouse deltas for locked and Inspect panning; UP-event safety nets | HID level: unaffected by `ClipCursor`, `SetCursorPos` and `ShowCursor`, and not subject to the hook timeout |
-| `RegisterHotKey` | Hide pointer, hotkey-mode quick zoom, Win+Esc quit (Ctrl+Alt+Q when Win+Esc is taken) | The OS suppresses a registered hotkey from other apps; these are toggles, not held keys |
+| `RegisterHotKey` | Hide pointer, Anchor to centre, hotkey-mode quick zoom, Win+Esc quit (Ctrl+Alt+Q when Win+Esc is taken) | The OS suppresses a registered hotkey from other apps; these are toggles, not held keys |
 
 **The view must keep moving when a game locks the cursor.** A mouselook game clips or recentres
 the pointer every frame, so `GetCursorPos` deltas read zero. HID mickeys keep arriving, so
@@ -64,7 +64,9 @@ Bound inputs are eaten so they never also fire in the focused app.
   them (Inspect's injected click also carries `LLMHF_INJECTED`). The keyboard hook does not check
   the tag, so the mask keystroke counts as a key event there. Other injectors (AutoHotkey) count
   as real input.
-- Hide pointer and hotkey-mode quick zoom are suppressed by `RegisterHotKey`, not the hook.
+- Hide pointer, Anchor to centre and hotkey-mode quick zoom are suppressed by `RegisterHotKey`,
+  not the hook, so `noSwallowApps` does not free them. A combo another app (or another Wind key)
+  already owns fails to register; Wind logs a Warn instead of leaving a silently dead key.
 
 ## Bind rules
 
@@ -79,7 +81,7 @@ Bound inputs are eaten so they never also fire in the focused app.
 - Button codes: 1/2 side buttons, 3/4/5 left/right/middle click. Clicks need modifiers, never Ctrl
   or Shift alone.
 - The most specific matching slot wins.
-- `panKeysOn`, `hideCursorOn` and `cursorLockOn` (default 1, per profile) make `ParseConfig` read
+- `panKeysOn`, `hideCursorOn`, `cursorLockOn` and `fixedViewOn` (default 1, per profile) make `ParseConfig` read
   that bind as unbound when 0, while the ini keeps the binding.
 
 ## Wheel and pan binds

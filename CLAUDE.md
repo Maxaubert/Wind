@@ -90,7 +90,8 @@ Chapter numbers refer to `docs/architecture/NN-*.md`.
   `cursorConstantSize=1` is the render-only opt-in. Test defaults on a wiped `%LOCALAPPDATA%\Wind`:
   the dev ini differs from a clean install.
 - The view must keep moving when a game locks the cursor: locked sessions pan from Raw Input deltas,
-  not `GetCursorPos`. Forced locks go through `t.detector.seedLock()`.
+  not `GetCursorPos`. Forced locks go through `t.detector.seedLock()`. The one exception is
+  Anchor to centre (`t.fixedEff`, #512): a detached view at the monitor centre; keep the detector running.
 - The oracle baseline is measured, never assumed (`parkedLastFrame`/`weldedLastFrame`), and never a
   post-present read. Never weld while a mouse button is held (`ShouldDragFollow`).
 - Click point, drawn cursor and view all come from the smoothed centre; do not move clicks to the

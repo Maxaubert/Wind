@@ -47,6 +47,7 @@ struct Config {
     int    panKeysOn        = 1;     // the four keyboard pan binds
     int    hideCursorOn     = 1;     // hideCursorVk
     int    cursorLockOn     = 1;     // cursorLockVk (Inspect mode)
+    int    fixedViewOn      = 1;     // fixedViewVk (Anchor to centre, #512)
     int    recenterVk       = 0;     // VK code; 0 = unbound. Tap to recenter the lens on the cursor.
     int    recenterMods     = 0;     // its modifiers (#307: every bind takes 0-4 modifiers + one key)
     int    cursorLockVk     = 0;     // VK code; 0 = unbound. Tap to toggle Inspect mode (cursor lock)
@@ -64,6 +65,11 @@ struct Config {
     // uses the same bit layout as the zoom combos.
     int    hideCursorVk     = 0;
     int    hideCursorMods   = 0;
+    // Hotkey to anchor the zoomed view to the session monitor's centre (#512, "Anchor to centre"):
+    // toggles a runtime-only bool like hideCursorVk (never written to the ini). While anchored the
+    // view ignores the pointer, mouselook, tracking and pan keys; the pointer itself stays free.
+    int    fixedViewVk      = 0;
+    int    fixedViewMods    = 0;
     double maxLevel         = 30.0;  // how FAR you can zoom (does not affect zoom SPEED)
     // --- Zoom experience (see docs/specs/2026-05-26-configurable-zoom-design.md) ---
     // Per-direction rate multipliers (1.0 = default speed); apply in BOTH linear and smooth modes.

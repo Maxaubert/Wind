@@ -41,7 +41,7 @@ const Field kAll[] = {
     F(hideCursorVk), F(hideCursorMods), F(zoomInVk), F(zoomOutVk), F(zoomInVk2), F(zoomOutVk2),
     F(zoomInMods), F(zoomOutMods), F(zoomInMods2), F(zoomOutMods2),
     F(zoomInButtonMods), F(zoomOutButtonMods), F(zoomInButton2Mods), F(zoomOutButton2Mods),
-    F(zoomWheelMods), F(panKeysOn), F(hideCursorOn), F(cursorLockOn),
+    F(zoomWheelMods), F(panKeysOn), F(hideCursorOn), F(cursorLockOn), F(fixedViewOn), F(fixedViewVk), F(fixedViewMods),
     F(maxLevel), F(zoomInSpeed), F(zoomOutSpeed), F(wheelZoomSpeed), F(smoothZoom), F(smoothZoomAccel), F(smoothZoomRamp),
     F(zoomEaseOutMs), F(vsync), F(dwmFlush), F(diagnostics), F(cursorSensitivity), F(panGlideMaxPx),
     F(gameCursorLagMs), F(cursorConstantSize), F(trayPinned), F(cursorVisibility), F(model),

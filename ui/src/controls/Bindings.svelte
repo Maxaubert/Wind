@@ -83,7 +83,13 @@
     commit({ kind: 'key', vk: e.keyCode, mods: row.modsKey ? m : 0 }, text(row.modsKey ? m : 0, vkName(e.keyCode)));
   }
   function onMouse(e) {
-    if (!armed || !row.buttonKey) return;
+    if (!armed) return;
+    if (!row.buttonKey) {   // a keyboard-only row ignores the mouse...
+      // ...but a middle click on a page that scrolls starts the browser's autoscroll, which eats the
+      // key pressed next (seen once the Hotkeys page grew a row and began to scroll, #512).
+      if (e.button === 1) e.preventDefault();
+      return;
+    }
     // DOM buttons: 0 left, 1 middle, 2 right, 3 back, 4 forward -> slot ids 3, 5, 4, 1, 2.
     const btn = { 0: 3, 1: 5, 2: 4, 3: 1, 4: 2 }[e.button];
     if (!btn) return;

@@ -168,7 +168,8 @@ when one engine failed to init). The restart-only keys need a restart, see
   (`seedLock()`). Free ticks teach `GainLearner` the OS's real input-to-output pointer ratio per
   speed, and the locked pan replays it, so a locked game pans at desktop-cursor speed.
 - **Tracking** overrides the result afterwards: caret, focus or mouse-edge mode can detach the view
-  from the pointer (`t.viewDetached`), see [07](07-cursor.md).
+  from the pointer (`t.viewDetached`), see [07](07-cursor.md). Anchor to centre (`t.fixedEff`) does
+  the same with a fixed centre and drops the delta of every regime.
 - `ShouldDragFollow` (`src/cursor/drag_follow.h`) suspends the render engine's weld while a mouse button is
   held and follows the pointer 1:1.
 - In a free transform session (not Inspect, not locked) the mapper is reset to the real cursor each

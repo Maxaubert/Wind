@@ -24,7 +24,7 @@ test('names: modifiers, keys and the short button names', () => {
 test('limits: zoom rows take two bindings, every other row one', () => {
   expect(maxOf(row('__zoomIn'))).toBe(2);
   expect(maxOf(row('__zoomOut'))).toBe(2);
-  for (const k of ['__pan', '__hideCursor', '__cursorLock']) expect(maxOf(row(k)), k).toBe(1);
+  for (const k of ['__pan', '__hideCursor', '__cursorLock', '__fixedView']) expect(maxOf(row(k)), k).toBe(1);
 });
 
 test('units: each held part of a slot is one box, button part first, in slot order', () => {

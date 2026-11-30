@@ -145,6 +145,7 @@ static void SanitizeBinds(Config& c) {
     sanitizeKey(c.panLeftVk, &c.panLeftMods);  sanitizeKey(c.panRightVk, &c.panRightMods);
     sanitizeKey(c.panUpVk, &c.panUpMods);      sanitizeKey(c.panDownVk, &c.panDownMods);
     sanitizeKey(c.hideCursorVk, &c.hideCursorMods);
+    sanitizeKey(c.fixedViewVk, &c.fixedViewMods);
     sanitizeKey(c.quickZoomVk, &c.quickZoomMods);
     auto sanitizeButton = [](int& b, int& mods) {
         if (CheckClickBind(b, mods) != BindVerdict::Ok) { b = 0; mods = 0; }
@@ -158,6 +159,7 @@ static void SanitizeBinds(Config& c) {
                         c.panLeftMods = c.panRightMods = c.panUpMods = c.panDownMods = 0; }
     if (!c.hideCursorOn) { c.hideCursorVk = 0; c.hideCursorMods = 0; }
     if (!c.cursorLockOn) { c.cursorLockVk = 0; c.cursorLockMods = 0; }
+    if (!c.fixedViewOn) { c.fixedViewVk = 0; c.fixedViewMods = 0; }
 }
 
 // The plain ini keys, one row each (#6): the key, how its value parses, the Config field it sets
@@ -211,6 +213,8 @@ constexpr ValueRow kValueRows[] = {
     IntRow("hitchLog", &Config::hitchLog),
     IntRow("hideCursorVk", &Config::hideCursorVk),
     IntRow("hideCursorMods", &Config::hideCursorMods),
+    IntRow("fixedViewVk", &Config::fixedViewVk),
+    IntRow("fixedViewMods", &Config::fixedViewMods),
     IntRow("zoomInVk", &Config::zoomInVk),
     IntRow("zoomOutVk", &Config::zoomOutVk),
     IntRow("zoomInVk2", &Config::zoomInVk2),
@@ -227,6 +231,7 @@ constexpr ValueRow kValueRows[] = {
     BoolRow("panKeysOn", &Config::panKeysOn),
     BoolRow("hideCursorOn", &Config::hideCursorOn),
     BoolRow("cursorLockOn", &Config::cursorLockOn),
+    BoolRow("fixedViewOn", &Config::fixedViewOn),
     // 30x cap (#429): above it the smooth path's half-texel jumps reach 15-25 px and the pointer
     // runs off the screen; must be >= the 1.0 min zoom level.
     DblRange("maxLevel", &Config::maxLevel, 1.0, 30.0),
@@ -529,10 +534,13 @@ std::string DefaultIniText() {
                "; zoomWheelMods: the OLD single wheel setting; moved into the button slots on load (#318).\n"
                "zoomWheelMods=0\n"
                "; Extra-key switches (1=on, 0=off): off frees the keys but keeps the binding below.\n"
-               "panKeysOn=1\nhideCursorOn=1\ncursorLockOn=1\n"
+               "panKeysOn=1\nhideCursorOn=1\ncursorLockOn=1\nfixedViewOn=1\n"
                "; hideCursorVk/hideCursorMods: hotkey to hide or show the pointer, zoomed or at 1x\n"
                ";   (does not reset zoom). VK + mods, 0=unbound.\n"
                "hideCursorVk=0\nhideCursorMods=0\n"
+               "; fixedViewVk/fixedViewMods: hotkey to anchor the zoomed view to the screen centre, or let\n"
+               ";   it follow again (a scope for mouselook games; the pointer stays free). VK + mods, 0=unbound.\n"
+               "fixedViewVk=0\nfixedViewMods=0\n"
                "; recenterVk/recenterMods: tap to recenter the lens on the cursor (VK code; 0=unbound)\n"
                "recenterVk=0\nrecenterMods=0\n"
                "; cursorLockVk: tap to toggle Inspect mode - freeze the cursor (keeps a hover/tooltip\n"

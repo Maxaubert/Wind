@@ -45,6 +45,7 @@
 #include "idle_policy.h"     // tracking (issue #276): who owns the view
 #include "view_glide.h"      // tracking: glide + target geometry
 #include "detached_view.h"   // tracking: a frame whose view is not centred on the pointer
+#include "fixed_view.h"      // view clamps; anchor to centre (#512)
 #include "edge_pan.h"        // mouse edge mode (issue #276 phase 2)
 #include "cursor_decode.h"   // edge mode measures the cursor body
 #include "focus_track.h"     // tracking: caret/focus watcher thread
@@ -281,6 +282,12 @@ struct TickState {
     double dbgOutHeldSec      = 0.0;
     std::atomic<bool> quickZoomHotkey{false};  // set by WM_HOTKEY (hotkey-mode quick zoom), consumed in RunTick
     bool   cursorHidden       = false;         // runtime-only override (no ini write, no hot-reload)
+    // Anchor to centre (#512): the fixedViewVk hotkey flips viewFixed (runtime-only, survives zoom-out
+    // and reloads like cursorHidden). fixedEff is this tick's effective state (zoomed, not Inspect),
+    // set once in ResolveTickModes before anything reads it; prevFixedEff finds the off edge.
+    bool   viewFixed          = false;
+    bool   fixedEff           = false;
+    bool   prevFixedEff       = false;
     double outlineIdleSec = 0.0;   // seconds the cursor has been still (drives the outline idle fade)
     double outlineZoneSec = 0.0;   // seconds continuously in the low-zoom band (drives the show dwell)
     HWND   hwnd               = nullptr;       // owning message window (for RegisterHotKey)
@@ -492,6 +499,9 @@ static void EndGameInspect(TickState& t) {
 // Forward-declared so RunTick can re-register the hide-cursor hotkey on config hot-reload;
 // the definition (with the static state it manages) lives near WndProc / kHideCursorHotkeyId.
 static void RegisterHideCursorHotkey(HWND hwnd, int vk, int mods);
+// Same pattern for the anchor-to-centre hotkey (#512).
+static void RegisterFixedViewHotkey(HWND hwnd, int vk, int mods);
+static int g_registeredFixedVk = 0;   // its live registration; 0 = no key can toggle the anchor
 // Same pattern for the quick-zoom hotkey (hotkey mode). Pass vk=0 to unregister.
 static void RegisterQuickZoomHotkey(HWND hwnd, int vk, int mods);
 
@@ -799,6 +809,15 @@ static void ApplyReloadedConfig(TickState& t, Config& nc, const std::string& str
     }
     if (nc.hideCursorVk != t.cfg.hideCursorVk || nc.hideCursorMods != t.cfg.hideCursorMods) {
         RegisterHideCursorHotkey(t.hwnd, nc.hideCursorVk, nc.hideCursorMods);
+    }
+    if (nc.fixedViewVk != t.cfg.fixedViewVk || nc.fixedViewMods != t.cfg.fixedViewMods) {
+        RegisterFixedViewHotkey(t.hwnd, nc.fixedViewVk, nc.fixedViewMods);
+    }
+    // No key left to release the anchor (switch off, key cleared, a profile without it, or a new combo
+    // another app owns): release it here, or the view would stay anchored until Wind restarts (#512).
+    if (g_registeredFixedVk == 0 && t.viewFixed) {
+        t.viewFixed = false;
+        wind::Log(wind::LogLevel::Info, "core", "view anchor off (no key can toggle it now)");
     }
     if (nc.quickZoomHotkeyMode != t.cfg.quickZoomHotkeyMode
      || nc.quickZoomVk != t.cfg.quickZoomVk || nc.quickZoomMods != t.cfg.quickZoomMods) {
@@ -1173,7 +1192,10 @@ static TickModes ResolveTickModes(TickState& t, double lvl, const LARGE_INTEGER&
     // Keyboard panning (#287): the hook swallows pan keys only while this is set, so at 1x
     // the pan keys reach the app (e.g. Ctrl+Alt+Left/Right = IntelliJ navigate back/forward). Mouselook games and Inspect
     // keep them too. Published once per tick, before anything reads the pan keys.
-    const bool panArmed = lvl > 1.001 && !inspect && !t.lockEff;
+    // Anchor to centre (#512): fixed while zoomed; Inspect owns the view while it is on.
+    t.fixedEff = t.viewFixed && lvl > 1.001 && !inspect;
+    // An anchored view never pans, so the pan keys reach the app or game then too.
+    const bool panArmed = lvl > 1.001 && !inspect && !t.lockEff && !t.fixedEff;
     g_input.setPanArmed(panArmed);
     if (!panArmed) t.keyPan.reset();
     return { rawDx, rawDy, zoomed, inspect, active, panArmed };
@@ -1503,7 +1525,9 @@ static PanDelta ResolvePanDelta(TickState& t, bool inspect, double lvl, double d
         int rawMag = std::abs(rawDx) + std::abs(rawDy);
         // Mouse edge mode: the pointer is real and free, so pushing it into a screen edge or
         // corner is not mouselook. Hide that motion from the lock tell (see PointerPinnedAtEdge).
-        if (t.cfg.mouseAlign == 1 && t.viewDetached && !clipConfined &&
+        // Anchor to centre (#512) leaves the pointer just as free, so the same holds there (in render
+        // and Wind sessions a false LOCK would weld the pointer back to the centre at anchor-off).
+        if (((t.cfg.mouseAlign == 1 && t.viewDetached) || t.fixedEff) && !clipConfined &&
             wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom))
             rawMag = 0;
         // Shell panel freeze (#283, #492): the 1px clip and the frozen pointer are OURS, and they look
@@ -1747,7 +1771,8 @@ static PointerMap MapPointer(TickState& t, bool inspect, double lvl, double dt, 
         const bool btn = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                            GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
         const bool glideOk = t.cfg.panGlideMaxPx > 0 && freeCursor && lvl > 1.001 && !fsCover &&
-                             !t.viewDetached && !btn && !t.panelFreeze;
+                             !t.viewDetached && !t.fixedEff && !btn && !t.panelFreeze;   // fixedEff: this tick's
+                             // anchor; viewDetached is still last tick's on the toggle tick (#512)
         if (t.glide.active && (!glideOk || curDx != 0 || curDy != 0)) wind::PanGlideCancel(t.glide);
         if (!t.glide.active)
             wind::PanGlideObserve(t.glide, curDx, curDy, dt, cur.x, cur.y, wind::PanGlideTauS(t.cfg.panGlideMaxPx),
@@ -1814,16 +1839,17 @@ static void StepTracking(TickState& t, double lvl, bool inspect, bool fsCover, b
     // borderless-fullscreen-game tell; reused here rather than a second ForegroundCoversMonitor
     // call (it is also what fsGame below aliases).
     const bool trackEnabled = lvl > 1.001 && !inspect && !t.lockEff && !fsCover && !t.panelFreeze &&
+                              !t.fixedEff &&   // an anchored view ignores caret and focus (#512)
                               (t.cfg.trackCaret != 0 || t.cfg.trackFocus != 0);
     { wind::SpanScope span_(wind::kSpanTrack); g_track.setActive(trackEnabled, t.cfg.trackCaret != 0, t.cfg.trackFocus != 0, t.cfg.trackJava != 0, t.cfg.trackLog != 0); }
     if (t.cfg.trackLog) {   // #326: why tracking is on or off, logged on every change
         const int bits = (lvl > 1.001 ? 1 : 0) | (inspect ? 4 : 0) |
-                         (t.lockEff ? 8 : 0) | (fsCover ? 16 : 0);
+                         (t.lockEff ? 8 : 0) | (fsCover ? 16 : 0) | (t.fixedEff ? 32 : 0);
         if (bits != t.diagEnableBits) {
             t.diagEnableBits = bits;
-            wind::Log(wind::LogLevel::Info, "track", "diag enabled=%d zoomed=%d inspect=%d locked=%d fsCover=%d lvl=%.2f",
+            wind::Log(wind::LogLevel::Info, "track", "diag enabled=%d zoomed=%d inspect=%d locked=%d fsCover=%d anchored=%d lvl=%.2f",
                       trackEnabled ? 1 : 0, bits & 1 ? 1 : 0, bits & 4 ? 1 : 0,
-                      bits & 8 ? 1 : 0, bits & 16 ? 1 : 0, lvl);
+                      bits & 8 ? 1 : 0, bits & 16 ? 1 : 0, bits & 32 ? 1 : 0, lvl);
         }
     }
     // Keyboard panning (#287): only presses the hook swallowed count (a key that went to the app
@@ -1894,13 +1920,9 @@ static void StepTracking(TickState& t, double lvl, bool inspect, bool fsCover, b
             // is already the real view (seeding from the mapper there jumped the view).
             if (was == wind::ViewOwner::Mouse && !t.viewDetached) { t.viewCx = r.centerX; t.viewCy = r.centerY; }
             t.viewVx = 0; t.viewVy = 0;
-            const double hw = t.mon.w / (2.0 * lvl), hh = t.mon.h / (2.0 * lvl);
             double nx = t.viewCx + panDx, ny = t.viewCy + panDy;
             // The MPO wall (#148/#242) caps the source left/top like mouse edge mode does.
-            const double wall = wallNeeded ? kMaxSafeTxMagnitude / lvl : -1.0;
-            if (wall >= 0) { if (nx - hw > wall) nx = wall + hw; if (ny - hh > wall) ny = wall + hh; }
-            nx = (std::min)((std::max)(nx, hw), t.mon.w - hw);
-            ny = (std::min)((std::max)(ny, hh), t.mon.h - hh);
+            wind::ClampViewCentre(nx, ny, lvl, t.mon.w, t.mon.h, wallNeeded ? kMaxSafeTxMagnitude / lvl : -1.0);
             t.viewCx = nx; t.viewCy = ny;
             r = wind::DetachedMap(t.viewCx, t.viewCy, cur.x - t.mon.x, cur.y - t.mon.y, lvl, t.mon.w, t.mon.h);
             t.mapper.reset(t.viewCx, t.viewCy);
@@ -1940,6 +1962,23 @@ static void StepTracking(TickState& t, double lvl, bool inspect, bool fsCover, b
             t.lastSetVirtual = cur;
             r = wind::DetachedMap(t.viewCx, t.viewCy, px, py, lvl, t.mon.w, t.mon.h);
             t.viewDetached = edges;               // edge mode keeps the view where it is
+        } else if (t.fixedEff) {
+            // ANCHOR TO CENTRE (#512): the view sits on the session monitor's centre and nothing moves
+            // it: not the pointer, not mouselook (the locked delta integrated above is dropped here),
+            // not tracking or pan keys (gated off, so the owner is Mouse and never warps). A detached
+            // view, so no weld and no DWM centring; the pointer stays free and the cursor fields report
+            // it where it really is (clicks native). The mapper is seeded at the centre, so a mouselook
+            // pan continues from here when the anchor ends.
+            wind::FixedViewCentre(lvl, t.mon.w, t.mon.h, wallNeeded ? kMaxSafeTxMagnitude / lvl : -1.0,
+                                  t.viewCx, t.viewCy);
+            t.viewVx = 0; t.viewVy = 0;
+            // A Wind-session shell panel freeze moves the real pointer itself (#492): report that one.
+            const double ptrX = (t.panelFreeze ? t.panelX : (double)cur.x) - t.mon.x;
+            const double ptrY = (t.panelFreeze ? t.panelY : (double)cur.y) - t.mon.y;
+            r = wind::DetachedMap(t.viewCx, t.viewCy, ptrX, ptrY, lvl, t.mon.w, t.mon.h);
+            t.mapper.reset(t.viewCx, t.viewCy);
+            t.lastSetVirtual = cur;
+            t.viewDetached = true;
         } else if (t.cfg.mouseAlign == 1 && lvl > 1.001 && !inspect && !t.lockEff && !t.panelFreeze) {
             // MOUSE EDGE MODE (issue #276 phase 2): the pointer roams freely inside the view and
             // the view moves only when it reaches the margin band, just far enough. No weld:
@@ -2239,7 +2278,9 @@ static PresentExtras BuildPresentExtras(TickState& t, double lvl, double dt, boo
         ex.dwmCentre = wind::WantDwmCentring(dc);
         // Warm pulses wherever Wind, not DWM centring, writes the view: a game-drawn cursor and
         // the hold after Inspect write it from a free pointer too (review of #444/#446).
-        ex.warmAllowed = !dc.freeCursor;
+        // Not while anchored (#512): a fixed view never starts a pan, so a pulse would only be a full
+        // DWM re-render and a 1 px shake.
+        ex.warmAllowed = !dc.freeCursor && !t.fixedEff;
     }
     // Our tray menu is open (in WindTray.exe, flagged through the shared block): the pointer
     // belongs to the USER (they are aiming at menu items),
@@ -2593,11 +2634,20 @@ static void RunActiveTick(TickState& t, double lvl, double dt, bool zoomed, bool
     if (inspectExit) {
         ExitInspect(t);
     }
-    if (recenter) { POINT pt; GetCursorPos(&pt); t.mapper.reset(pt.x - t.mon.x, pt.y - t.mon.y); t.lastSetVirtual = pt; }
+    if (recenter && !t.fixedEff) { POINT pt; GetCursorPos(&pt); t.mapper.reset(pt.x - t.mon.x, pt.y - t.mon.y); t.lastSetVirtual = pt; }
     const PanDelta pd = ResolvePanDelta(t, inspect, lvl, dt, rawDx, rawDy);
     POINT cur = pd.cur;
     const int curDx = pd.curDx, curDy = pd.curDy;
-    const int dx = pd.dx, dy = pd.dy;
+    int dx = pd.dx, dy = pd.dy;
+    // The anchor's off edge in a free session (#512), judged on THIS tick's lock (ResolvePanDelta just
+    // set it): the view jumps back to the pointer. Render integrates from the mapper, which the anchor
+    // left at the centre, so without this its weld would pull the pointer there. A mouselook pan
+    // instead continues from the centre.
+    if (t.prevFixedEff && !t.fixedEff && !inspect && !t.lockEff) {
+        t.mapper.reset(cur.x - t.mon.x, cur.y - t.mon.y);
+        t.lastSetVirtual = cur;
+        dx = 0; dy = 0;   // the view starts at the pointer; this tick's motion is already in cur
+    }
     const bool dragFollow = pd.dragFollow;
     const TickForeground tf = ReadForegroundAndArmWall(t, lvl);
     const HWND fgTick = tf.fgTick;
@@ -2755,6 +2805,7 @@ static void RunTick(TickState& t) {
     t.prevLvl = lvl;
     t.prevActive = active;
     t.prevInspect = inspect;
+    t.prevFixedEff = t.fixedEff;
 
     LogHeldState(t, inHeld, outHeld, lvl, dt);
 
@@ -2770,6 +2821,7 @@ static void RunTick(TickState& t) {
 static const int kQuitHotkeyId = 0xB001;
 static const int kHideCursorHotkeyId = 0xB002;
 static const int kQuickZoomHotkeyId = 0xB003;
+static const int kFixedViewHotkeyId = 0xB004;   // anchor to centre (#512)
 
 // Translate our bit mask (1=Ctrl, 2=Alt, 4=Shift, 8=Win) into Win32 MOD_* flags for RegisterHotKey.
 // MOD_NOREPEAT is always added so holding the key fires the hotkey once, not on auto-repeat.
@@ -2791,8 +2843,29 @@ static void RegisterHideCursorHotkey(HWND hwnd, int vk, int mods) {
         UnregisterHotKey(hwnd, kHideCursorHotkeyId);
         g_registeredHideVk = 0; g_registeredHideMods = 0;
     }
-    if (vk != 0 && RegisterHotKey(hwnd, kHideCursorHotkeyId, WinModsFromBitmask(mods), vk)) {
-        g_registeredHideVk = vk; g_registeredHideMods = mods;
+    if (vk != 0) {
+        if (RegisterHotKey(hwnd, kHideCursorHotkeyId, WinModsFromBitmask(mods), vk)) {
+            g_registeredHideVk = vk; g_registeredHideMods = mods;
+        } else {   // another app (or another Wind key) owns the combo: say so instead of a dead key
+            wind::Log(wind::LogLevel::Warn, "core", "hide-pointer key vk=%d mods=%d taken (err %lu)",
+                      vk, mods, GetLastError());
+        }
+    }
+}
+
+// Anchor to centre (#512): the same RegisterHotKey toggle as the hide-cursor key.
+static void RegisterFixedViewHotkey(HWND hwnd, int vk, int mods) {
+    if (g_registeredFixedVk != 0) {
+        UnregisterHotKey(hwnd, kFixedViewHotkeyId);
+        g_registeredFixedVk = 0;
+    }
+    if (vk != 0) {
+        if (RegisterHotKey(hwnd, kFixedViewHotkeyId, WinModsFromBitmask(mods), vk)) {
+            g_registeredFixedVk = vk;
+        } else {
+            wind::Log(wind::LogLevel::Warn, "core", "anchor key vk=%d mods=%d taken (err %lu)",
+                      vk, mods, GetLastError());
+        }
     }
 }
 
@@ -2903,6 +2976,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_HOTKEY && wp == kQuitHotkeyId) { PostQuitMessage(0); return 0; }
     if (msg == WM_HOTKEY && wp == kHideCursorHotkeyId) {
         if (g_tick) g_tick->cursorHidden = !g_tick->cursorHidden;
+        return 0;
+    }
+    if (msg == WM_HOTKEY && wp == kFixedViewHotkeyId) {   // anchor to centre (#512); the tick applies it
+        if (g_tick) {
+            g_tick->viewFixed = !g_tick->viewFixed;
+            wind::Log(wind::LogLevel::Info, "core", "view anchor %s", g_tick->viewFixed ? "on" : "off");
+        }
         return 0;
     }
     // Capture blink (#565). Every capture API sees the zoomed picture while the transform is
@@ -3117,6 +3197,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     g_hdrOn.store(PrimaryHdrOn());   // colour filter space (#288), refreshed on WM_DISPLAYCHANGE + 1 Hz while on
     RegisterHideCursorHotkey(hwnd, cfg.hideCursorVk, cfg.hideCursorMods);
+    RegisterFixedViewHotkey(hwnd, cfg.fixedViewVk, cfg.fixedViewMods);
     RegisterQuickZoomHotkey(hwnd, (cfg.quickZoomHotkeyMode && cfg.quickZoomVk) ? cfg.quickZoomVk : 0,
                             cfg.quickZoomMods);
 
@@ -3463,6 +3544,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 // by layer alpha, which is safe while the device is lost.
                 if (ts.prevActive) TeardownSession(ts);
                 ts.prevActive = false; ts.prevInspect = false;
+                ts.viewFixed = false; ts.fixedEff = false; ts.prevFixedEff = false;   // like Inspect (#512)
                 ts.model = ts.mTransform;
                 ts.prevLvl = 1.0; ts.zoom = ZoomController(1.0, ts.cfg.maxLevel);
             }
@@ -3587,6 +3669,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (ts.configWatch && ts.configWatch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(ts.configWatch);
     UnregisterHotKey(hwnd, kQuitHotkeyId);
     UnregisterHotKey(hwnd, kHideCursorHotkeyId);
+    UnregisterHotKey(hwnd, kFixedViewHotkeyId);
     UnregisterHotKey(hwnd, kQuickZoomHotkeyId);
     EndGameInspect(ts);  // quitting mid-game-inspect hands foreground back to the game
     g_color.shutdown();  // colour filter back to identity while the runtime still lives (#288)
