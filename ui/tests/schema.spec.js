@@ -23,8 +23,9 @@ const OLD_BIND_KEYS = [
   'zoomOutButton', 'zoomOutVk', 'zoomOutMods', 'zoomOutButtonMods', 'zoomOutButton2', 'zoomOutVk2', 'zoomOutMods2', 'zoomOutButton2Mods',
   'panLeftVk', 'panLeftMods', 'panRightVk', 'panRightMods', 'panUpVk', 'panUpMods', 'panDownVk', 'panDownMods',
   'hideCursorVk', 'hideCursorMods', 'cursorLockVk', 'cursorLockMods',
+  'fixedViewVk', 'fixedViewMods',   // anchor to centre (#512), added after the regroup
 ];
-const NEW_KEYS = ['renderScaling', 'txNativeCursor', 'uiPalette', '__profiles', '__diagnostics', '__openIni', 'trayPerf', 'trayPinned', 'showAdvanced', 'trackJava', 'wheelZoomSpeed', 'colorSatPct'];
+const NEW_KEYS = ['renderScaling', 'txNativeCursor', 'uiPalette', '__profiles', '__diagnostics', '__openIni', 'trayPerf', 'trayPinned', 'showAdvanced', 'trackJava', 'wheelZoomSpeed', 'colorSatPct', '__fixedView'];
 
 test('group ids, order and shape follow the spec', () => {
   expect(groups.map((g) => g.id)).toEqual(['hotkeys', 'zoom', 'view', 'prefs', 'tray', 'about']);
@@ -64,7 +65,7 @@ test('a captioned section has two or more rows, and the advanced rows are the on
   // Troubleshooting is never advanced, and the extra keys carry their switch key.
   for (const k of ['diagnostics', '__diagnostics', '__openIni']) expect(allRows.find((r) => r.key === k).adv).toBeUndefined();
   expect(Object.fromEntries(allRows.filter((r) => r.onKey).map((r) => [r.key, r.onKey]))).toEqual(
-    { __pan: 'panKeysOn', __hideCursor: 'hideCursorOn', __cursorLock: 'cursorLockOn' });
+    { __pan: 'panKeysOn', __hideCursor: 'hideCursorOn', __cursorLock: 'cursorLockOn', __fixedView: 'fixedViewOn' });
   expect(allRows.find((r) => r.key === '__zoomIn').max).toBe(2);
   expect(allRows.find((r) => r.key === '__zoomOut').max).toBe(2);
 });
@@ -101,6 +102,7 @@ test('rows land in the groups the spec names', () => {
   expect(where('__pan')).toBe('hotkeys');
   expect(where('__hideCursor')).toBe('hotkeys');
   expect(where('__cursorLock')).toBe('hotkeys');
+  expect(where('__fixedView')).toBe('hotkeys');
   expect(where('panSpeed')).toBe('view');
   expect(where('mouseAlign')).toBe('view');
   expect(where('txSamplingMode')).toBe('zoom');

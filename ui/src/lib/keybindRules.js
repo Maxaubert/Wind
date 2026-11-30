@@ -55,6 +55,7 @@ const KEY_SLOTS = [
   ['Zoom out', 'zoomOutVk', 'zoomOutMods'], ['Zoom out (alternate)', 'zoomOutVk2', 'zoomOutMods2'],
   ['Hide cursor', 'hideCursorVk', 'hideCursorMods'], ['Inspect mode', 'cursorLockVk', 'cursorLockMods'],
   ['Recenter', 'recenterVk', 'recenterMods'], ['Quick zoom', 'quickZoomVk', 'quickZoomMods'],
+  ['Anchor to centre', 'fixedViewVk', 'fixedViewMods'],
   ['Pan left', 'panLeftVk', 'panLeftMods'], ['Pan right', 'panRightVk', 'panRightMods'],
   ['Pan up', 'panUpVk', 'panUpMods'], ['Pan down', 'panDownVk', 'panDownMods'],
 ];

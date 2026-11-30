@@ -639,7 +639,8 @@ test('Extra keys: each has an on/off switch, on by default; off dims the binding
   await page.addInitScript(() => { window.__cfgExtra = { hideCursorVk: '119', ...{ panLeftVk: '37', panUpVk: '38', panRightVk: '39', panDownVk: '40',
     panLeftMods: '3', panUpMods: '3', panRightMods: '3', panDownMods: '3' } }; });
   await page.goto('/');
-  for (const [k, name] of [['__pan', 'Pan with the arrow keys'], ['__hideCursor', 'Hide pointer'], ['__cursorLock', 'Inspect mode']]) {
+  for (const [k, name] of [['__pan', 'Pan with the arrow keys'], ['__hideCursor', 'Hide pointer'], ['__cursorLock', 'Inspect mode'],
+                           ['__fixedView', 'Anchor to centre']]) {
     await expect(key(page, k).getByRole('switch', { name })).toBeChecked();
     await expect(key(page, k).locator('.kwrap')).not.toHaveClass(/off/);
   }
