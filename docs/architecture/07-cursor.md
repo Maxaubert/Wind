@@ -435,8 +435,7 @@ A toggle (`fixedViewVk`/`fixedViewMods`, `fixedViewOn`; Settings "Anchor to cent
 zoomed view on the centre of the session monitor, like a scope in a mouselook game.
 
 - `WM_HOTKEY` flips the runtime-only `t.viewFixed` (never written to the ini). It survives zoom-out,
-  reloads and profile switches like Hide pointer. A reload whose parsed `fixedViewVk` is 0 (switch
-  off, key cleared, a profile without it) clears it, so it never sticks. Device-lost clears it.
+  reloads and profile switches like Hide pointer. Device-lost clears it.
 - `t.fixedEff = viewFixed && zoomed && !inspect`, set in `ResolveTickModes`. Inspect wins.
 - `StepTracking` makes it one more detached view (`t.viewDetached`): the centre comes from
   `FixedViewCentre` (`src/track/fixed_view.h`, the monitor centre clamped by the MPO wall when
@@ -446,9 +445,14 @@ zoomed view on the centre of the session monitor, like a scope in a mouselook ga
   delta is integrated and then dropped. The lock detector and gain learner keep running, so a
   mouselook pan resumes from the centre at the usual speed when the anchor ends.
 - Gated off while anchored: caret, focus and Java tracking, the pan keys (they reach the app),
-  mouse edge mode, the recenter key, the pan glide, warm pulses, and edge mode's lock-tell hiding.
-- Off edge in a free session: the mapper is reset to the pointer (the recenter idiom), so the view
-  jumps back to it; without that the render engine's weld would pull the pointer to the centre.
+  mouse edge mode, the recenter key, the pan glide and warm pulses. Like edge mode, edge-pinned
+  motion of the free pointer is hidden from the lock tell, or a pointer pushed into a corner reads
+  LOCKED.
+- Off edge in a free session (judged on that tick's lock): the mapper is reset to the pointer, so
+  the view jumps back to it; without that the render engine's weld would pull the pointer to the
+  centre.
+- When a reload leaves no registered key (switch off, unbound, or a new combo another app owns),
+  the anchor is released.
 - Above ~17.7x on a 3840 wide monitor with the MPO wall armed (guard off or `tdrTest`), the wall
   holds the view slightly up and left of true centre.
 

@@ -501,6 +501,7 @@ static void EndGameInspect(TickState& t) {
 static void RegisterHideCursorHotkey(HWND hwnd, int vk, int mods);
 // Same pattern for the anchor-to-centre hotkey (#512).
 static void RegisterFixedViewHotkey(HWND hwnd, int vk, int mods);
+static int g_registeredFixedVk = 0;   // its live registration; 0 = no key can toggle the anchor
 // Same pattern for the quick-zoom hotkey (hotkey mode). Pass vk=0 to unregister.
 static void RegisterQuickZoomHotkey(HWND hwnd, int vk, int mods);
 
@@ -812,11 +813,11 @@ static void ApplyReloadedConfig(TickState& t, Config& nc, const std::string& str
     if (nc.fixedViewVk != t.cfg.fixedViewVk || nc.fixedViewMods != t.cfg.fixedViewMods) {
         RegisterFixedViewHotkey(t.hwnd, nc.fixedViewVk, nc.fixedViewMods);
     }
-    // No key left to release the anchor (switch off, key cleared, a profile without it): release it
-    // here, or the view would stay anchored until Wind restarts (#512).
-    if (nc.fixedViewVk == 0 && t.viewFixed) {
+    // No key left to release the anchor (switch off, key cleared, a profile without it, or a new combo
+    // another app owns): release it here, or the view would stay anchored until Wind restarts (#512).
+    if (g_registeredFixedVk == 0 && t.viewFixed) {
         t.viewFixed = false;
-        wind::Log(wind::LogLevel::Info, "core", "view anchor off (its key was removed)");
+        wind::Log(wind::LogLevel::Info, "core", "view anchor off (no key can toggle it now)");
     }
     if (nc.quickZoomHotkeyMode != t.cfg.quickZoomHotkeyMode
      || nc.quickZoomVk != t.cfg.quickZoomVk || nc.quickZoomMods != t.cfg.quickZoomMods) {
@@ -1524,8 +1525,9 @@ static PanDelta ResolvePanDelta(TickState& t, bool inspect, double lvl, double d
         int rawMag = std::abs(rawDx) + std::abs(rawDy);
         // Mouse edge mode: the pointer is real and free, so pushing it into a screen edge or
         // corner is not mouselook. Hide that motion from the lock tell (see PointerPinnedAtEdge).
-        // (An anchored view is detached too, but its pointer is not edge mode's: keep the tell, #512.)
-        if (t.cfg.mouseAlign == 1 && t.viewDetached && !t.fixedEff && !clipConfined &&
+        // Anchor to centre (#512) leaves the pointer just as free, so the same holds there (in render
+        // and Wind sessions a false LOCK would weld the pointer back to the centre at anchor-off).
+        if (((t.cfg.mouseAlign == 1 && t.viewDetached) || t.fixedEff) && !clipConfined &&
             wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom))
             rawMag = 0;
         // Shell panel freeze (#283, #492): the 1px clip and the frozen pointer are OURS, and they look
@@ -2632,17 +2634,20 @@ static void RunActiveTick(TickState& t, double lvl, double dt, bool zoomed, bool
     if (inspectExit) {
         ExitInspect(t);
     }
-    // Recenter, and the anchor's off edge in a free session (#512): the view jumps back to the pointer.
-    // (Render integrates from the mapper, which the anchor left at the centre; without this its weld
-    // would pull the pointer there. A mouselook pan instead continues from the centre.)
-    const bool fixedOff = t.prevFixedEff && !t.fixedEff && !inspect && !t.lockEff;
-    if ((recenter && !t.fixedEff) || fixedOff) {
-        POINT pt; GetCursorPos(&pt); t.mapper.reset(pt.x - t.mon.x, pt.y - t.mon.y); t.lastSetVirtual = pt;
-    }
+    if (recenter && !t.fixedEff) { POINT pt; GetCursorPos(&pt); t.mapper.reset(pt.x - t.mon.x, pt.y - t.mon.y); t.lastSetVirtual = pt; }
     const PanDelta pd = ResolvePanDelta(t, inspect, lvl, dt, rawDx, rawDy);
     POINT cur = pd.cur;
     const int curDx = pd.curDx, curDy = pd.curDy;
-    const int dx = pd.dx, dy = pd.dy;
+    int dx = pd.dx, dy = pd.dy;
+    // The anchor's off edge in a free session (#512), judged on THIS tick's lock (ResolvePanDelta just
+    // set it): the view jumps back to the pointer. Render integrates from the mapper, which the anchor
+    // left at the centre, so without this its weld would pull the pointer there. A mouselook pan
+    // instead continues from the centre.
+    if (t.prevFixedEff && !t.fixedEff && !inspect && !t.lockEff) {
+        t.mapper.reset(cur.x - t.mon.x, cur.y - t.mon.y);
+        t.lastSetVirtual = cur;
+        dx = 0; dy = 0;   // the view starts at the pointer; this tick's motion is already in cur
+    }
     const bool dragFollow = pd.dragFollow;
     const TickForeground tf = ReadForegroundAndArmWall(t, lvl);
     const HWND fgTick = tf.fgTick;
@@ -2849,7 +2854,6 @@ static void RegisterHideCursorHotkey(HWND hwnd, int vk, int mods) {
 }
 
 // Anchor to centre (#512): the same RegisterHotKey toggle as the hide-cursor key.
-static int g_registeredFixedVk = 0;
 static void RegisterFixedViewHotkey(HWND hwnd, int vk, int mods) {
     if (g_registeredFixedVk != 0) {
         UnregisterHotKey(hwnd, kFixedViewHotkeyId);
