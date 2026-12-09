@@ -435,7 +435,9 @@ A toggle (`fixedViewVk`/`fixedViewMods`, `fixedViewOn`; Settings "Anchor to cent
 zoomed view on the centre of the session monitor, like a scope in a mouselook game.
 
 - `WM_HOTKEY` flips the runtime-only `t.viewFixed` (never written to the ini). It survives zoom-out,
-  reloads and profile switches like Hide pointer. Device-lost clears it.
+  reloads and profile switches while a key can still toggle it; with none left a reload clears it,
+  as it does Hide pointer and Inspect (#628). Device-lost clears it. It may share Hide pointer's or
+  Inspect's key (06, "Keys that share a combo"); shared with Inspect it shows nothing, since Inspect wins.
 - `t.fixedEff = viewFixed && zoomed && !inspect`, set in `ResolveTickModes`. Inspect wins.
 - `StepTracking` makes it one more detached view (`t.viewDetached`): the centre comes from
   `FixedViewCentre` (`src/track/fixed_view.h`, the monitor centre clamped by the MPO wall when
