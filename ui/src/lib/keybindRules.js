@@ -53,7 +53,7 @@ export function checkClickBind(button, mods) {
 const KEY_SLOTS = [
   ['Zoom in', 'zoomInVk', 'zoomInMods'], ['Zoom in (alternate)', 'zoomInVk2', 'zoomInMods2'],
   ['Zoom out', 'zoomOutVk', 'zoomOutMods'], ['Zoom out (alternate)', 'zoomOutVk2', 'zoomOutMods2'],
-  ['Hide cursor', 'hideCursorVk', 'hideCursorMods'], ['Inspect mode', 'cursorLockVk', 'cursorLockMods'],
+  ['Hide pointer', 'hideCursorVk', 'hideCursorMods'], ['Inspect mode', 'cursorLockVk', 'cursorLockMods'],
   ['Recenter', 'recenterVk', 'recenterMods'], ['Quick zoom', 'quickZoomVk', 'quickZoomMods'],
   ['Anchor to centre', 'fixedViewVk', 'fixedViewMods'],
   ['Pan left', 'panLeftVk', 'panLeftMods'], ['Pan right', 'panRightVk', 'panRightMods'],
@@ -73,6 +73,36 @@ export function droppedBinds(cfg) {
   if (n('zoomWheelMods') && checkWheelBind(n('zoomWheelMods')) !== 'ok')
     out.push({ label: 'Zoom with the scroll wheel', keys: ['zoomWheelMods'] });
   return out;
+}
+
+// Key rows that share a combo (#632, #628). Mirror of src/input/shared_toggles.h; both are tested against
+// tests/fixtures/key_share_cases.txt. HOOK keys are read by the keyboard hook, which eats a press whose
+// bind modifiers are all held (a hook key on F9 also eats Ctrl+F9). The others use RegisterHotKey: exact
+// modifiers, one owner per combo. Hide pointer, Inspect and Anchor to centre may share an exact combo
+// (one press toggles all three); any other overlap is a clash, one row would never fire.
+const HOOK_SLOTS = new Set(['zoomInVk', 'zoomInVk2', 'zoomOutVk', 'zoomOutVk2', 'recenterVk', 'cursorLockVk',
+  'panLeftVk', 'panRightVk', 'panUpVk', 'panDownVk']);
+const TOGGLE_SLOTS = new Set(['hideCursorVk', 'cursorLockVk', 'fixedViewVk']);
+export function keyPairVerdict(a, vkA, modsA, b, vkB, modsB) {
+  if (!vkA || !vkB || vkA !== vkB || a === b) return 'apart';
+  modsA &= 15; modsB &= 15;
+  if (modsA === modsB) return TOGGLE_SLOTS.has(a) && TOGGLE_SLOTS.has(b) ? 'share' : 'clash';
+  if (HOOK_SLOTS.has(a) && (modsA & modsB) === modsA) return 'clash';
+  if (HOOK_SLOTS.has(b) && (modsA & modsB) === modsB) return 'clash';
+  return 'apart';
+}
+// The switch that frees a row's key without losing it; a switched-off row counts as unbound.
+const SLOT_SWITCH = { hideCursorVk: 'hideCursorOn', cursorLockVk: 'cursorLockOn', fixedViewVk: 'fixedViewOn',
+  panLeftVk: 'panKeysOn', panRightVk: 'panKeysOn', panUpVk: 'panKeysOn', panDownVk: 'panKeysOn' };
+// The label of the row (or 'Quit Wind') that a key press for `slot` would clash with, or null.
+export function findKeyClash(cfg, slot, vk, mods) {
+  const n = (k) => Number(cfg[k] || 0);
+  const on = (k) => !SLOT_SWITCH[k] || cfg[SLOT_SWITCH[k]] === undefined || n(SLOT_SWITCH[k]) !== 0;
+  const others = KEY_SLOTS.filter(([, v]) => v !== slot && on(v) && (v !== 'quickZoomVk' || n('quickZoomHotkeyMode')))
+    .map(([label, v, m]) => ({ label, slot: v, vk: n(v), mods: m ? n(m) : 0 }));
+  others.push({ label: 'Quit Wind', slot: 'quit', vk: 0x1B, mods: 8 });
+  for (const o of others) if (keyPairVerdict(slot, vk, mods, o.slot, o.vk, o.mods) === 'clash') return o.label;
+  return null;
 }
 
 // Why a press was refused, in plain words (shown under the keycap and spoken). `what` is the

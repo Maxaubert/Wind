@@ -9,7 +9,7 @@
   // Captures write through `live(patch)` (setConfigPersist) at once. Arming first clears the old
   // binding, because the core swallows a bound key and pressing it again to rebind would never reach
   // this page; Escape, Tab (leaving) and blur put it back.
-  import { checkKeyBind, checkClickBind, refusalText } from '../lib/keybindRules.js';
+  import { checkKeyBind, checkClickBind, refusalText, findKeyClash } from '../lib/keybindRules.js';
   import { vkName, BUTTON_NAMES, modList, popcount, WHEEL_UP, WHEEL_DOWN } from '../lib/bindNames.js';
   import { unitsOf, clearUnit, placeBinding, maxOf } from '../lib/bindings.js';
   import { setCapturing } from '$shared/lib/capture.js';
@@ -80,7 +80,14 @@
     if (popcount(m) > 2) { refuse('twomods', text(m, vkName(e.keyCode))); return; }
     const v = checkKeyBind(e.keyCode, row.modsKey ? m : 0);
     if (v !== 'ok') { refuse(v, row.modsKey ? text(m, vkName(e.keyCode)) : vkName(e.keyCode)); return; }
-    commit({ kind: 'key', vk: e.keyCode, mods: row.modsKey ? m : 0 }, text(row.modsKey ? m : 0, vkName(e.keyCode)));
+    const captured = { kind: 'key', vk: e.keyCode, mods: row.modsKey ? m : 0 };
+    const name = text(captured.mods, vkName(e.keyCode));
+    // Another row on this combo would go dead (#628); Hide pointer, Inspect and Anchor may share (#632).
+    const patch = placeBinding(row, values, armed.unit || null, captured);
+    const slot = Object.keys(patch).find((k) => /Vk2?$/.test(k) && patch[k] === String(e.keyCode));
+    const clash = slot && findKeyClash({ ...values, ...patch }, slot, e.keyCode, captured.mods);
+    if (clash) { refusal = `${name} is already used by ${clash}.`; liveMsg = refusal; return; }
+    commit(captured, name);
   }
   function onMouse(e) {
     if (!armed) return;

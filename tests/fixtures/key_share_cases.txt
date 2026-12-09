@@ -1,0 +1,36 @@
+# Shared key-pair cases (issue #632, #628). One case per line:
+#   <slotA> <vk hex> <mods> <slotB> <vk hex> <mods> <verdict>      mods: bit 1 Ctrl, 2 Alt, 4 Shift, 8 Win
+# Slots are the ini key names (cursorLockVk = Inspect, hideCursorVk = Hide pointer, fixedViewVk = Anchor
+# to centre), or quit for the Win+Esc hotkey. Verdicts: apart share clash.
+# Read by tests/test_shared_toggles.cpp (C++) and ui/tests/keybind-rules.nodetest.mjs (UI mirror).
+
+# the three toggles may share an exact combo
+hideCursorVk 78 0 cursorLockVk 78 0 share
+cursorLockVk 78 0 hideCursorVk 78 0 share
+hideCursorVk 78 1 fixedViewVk 78 1 share
+fixedViewVk 78 0 cursorLockVk 78 0 share
+# different keys, or an unbound row, never meet
+hideCursorVk 78 0 cursorLockVk 77 0 apart
+hideCursorVk 0 0 cursorLockVk 0 0 apart
+zoomInVk 0 0 hideCursorVk 78 0 apart
+# a toggle with a hook key on the same combo
+hideCursorVk 78 0 zoomInVk 78 0 clash
+fixedViewVk 78 0 recenterVk 78 0 clash
+cursorLockVk 78 0 panLeftVk 78 0 clash
+# two non-toggle rows on one combo
+zoomInVk 78 0 zoomOutVk2 78 0 clash
+quickZoomVk 78 1 hideCursorVk 78 1 clash
+quickZoomVk 78 1 recenterVk 78 1 clash
+# a hook key eats a superset combo on the same key (Inspect on F9 eats Ctrl+F9)
+cursorLockVk 78 0 hideCursorVk 78 1 clash
+hideCursorVk 78 1 cursorLockVk 78 0 clash
+zoomInVk 78 0 zoomOutVk 78 1 clash
+recenterVk 78 2 fixedViewVk 78 6 clash
+# ...but not a subset combo, and hotkeys match modifiers exactly
+hideCursorVk 78 0 cursorLockVk 78 1 apart
+hideCursorVk 78 0 fixedViewVk 78 1 apart
+zoomInVk 78 1 zoomOutVk 78 2 apart
+# the quit hotkey (Win+Esc)
+quit 1B 8 hideCursorVk 1B 8 clash
+quit 1B 8 recenterVk 1B 0 clash
+quit 1B 8 cursorLockVk 1B 1 apart

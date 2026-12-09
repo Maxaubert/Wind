@@ -46,6 +46,7 @@
 #include "view_glide.h"      // tracking: glide + target geometry
 #include "detached_view.h"   // tracking: a frame whose view is not centred on the pointer
 #include "fixed_view.h"      // view clamps; anchor to centre (#512)
+#include "shared_toggles.h"  // toggles that share one key (#632)
 #include "edge_pan.h"        // mouse edge mode (issue #276 phase 2)
 #include "cursor_decode.h"   // edge mode measures the cursor body
 #include "focus_track.h"     // tracking: caret/focus watcher thread
@@ -501,7 +502,13 @@ static void EndGameInspect(TickState& t) {
 static void RegisterHideCursorHotkey(HWND hwnd, int vk, int mods);
 // Same pattern for the anchor-to-centre hotkey (#512).
 static void RegisterFixedViewHotkey(HWND hwnd, int vk, int mods);
-static int g_registeredFixedVk = 0;   // its live registration; 0 = no key can toggle the anchor
+static int g_registeredFixedVk = 0;   // its live registration; 0 = it has no hotkey of its own
+// Toggles that share one key (#632): what fires Hide pointer, Inspect and the anchor. Set by
+// UpdateToggleKeys at start and on every reload; read by the Inspect edge and WndProc's WM_HOTKEY.
+static wind::ToggleCarriers g_toggleCarriers;
+static void UpdateToggleKeys(HWND hwnd, const Config& c);
+enum class ToggleId { Hide, Inspect, Anchor };
+static bool ToggleHasTrigger(ToggleId id);
 // Same pattern for the quick-zoom hotkey (hotkey mode). Pass vk=0 to unregister.
 static void RegisterQuickZoomHotkey(HWND hwnd, int vk, int mods);
 
@@ -807,17 +814,20 @@ static void ApplyReloadedConfig(TickState& t, Config& nc, const std::string& str
         const int pm[4] = { nc.panLeftMods, nc.panRightMods, nc.panUpMods, nc.panDownMods };
         g_input.setPanKeys(pv, pm);   // keyboard panning (#287)
     }
-    if (nc.hideCursorVk != t.cfg.hideCursorVk || nc.hideCursorMods != t.cfg.hideCursorMods) {
-        RegisterHideCursorHotkey(t.hwnd, nc.hideCursorVk, nc.hideCursorMods);
-    }
-    if (nc.fixedViewVk != t.cfg.fixedViewVk || nc.fixedViewMods != t.cfg.fixedViewMods) {
-        RegisterFixedViewHotkey(t.hwnd, nc.fixedViewVk, nc.fixedViewMods);
-    }
-    // No key left to release the anchor (switch off, key cleared, a profile without it, or a new combo
-    // another app owns): release it here, or the view would stay anchored until Wind restarts (#512).
-    if (g_registeredFixedVk == 0 && t.viewFixed) {
+    UpdateToggleKeys(t.hwnd, nc);   // Hide pointer / anchor hotkeys, and which toggles share a key (#632)
+    // A toggle no key can reach any more (switch off, key cleared, a profile without it, or a new combo
+    // another app owns) is switched off here, or it would stay on until Wind restarts (#512, #628).
+    if (t.viewFixed && !ToggleHasTrigger(ToggleId::Anchor)) {
         t.viewFixed = false;
         wind::Log(wind::LogLevel::Info, "core", "view anchor off (no key can toggle it now)");
+    }
+    if (t.cursorHidden && !ToggleHasTrigger(ToggleId::Hide)) {
+        t.cursorHidden = false;
+        wind::Log(wind::LogLevel::Info, "core", "pointer shown (no key can hide it now)");
+    }
+    if (t.cursorLock.locked() && !ToggleHasTrigger(ToggleId::Inspect)) {
+        t.cursorLock.reset();
+        wind::Log(wind::LogLevel::Info, "core", "inspect off (no key can toggle it now)");
     }
     if (nc.quickZoomHotkeyMode != t.cfg.quickZoomHotkeyMode
      || nc.quickZoomVk != t.cfg.quickZoomVk || nc.quickZoomMods != t.cfg.quickZoomMods) {
@@ -1123,6 +1133,15 @@ static TickInput ResolveInputAndZoom(TickState& t, double dt) {
         t.inspectCursorWasShowing = GetCursorInfo(&ci) ? (ci.flags & CURSOR_SHOWING) != 0 : true;
         t.inspectMagHidCursor = t.cursorHiddenByUs;
         t.cursorLock.toggle();
+        // Toggles on Inspect's key (#632) copy its new state, after the snapshot above, so they stay in
+        // step even when one was cleared on its own (device-lost clears Inspect and the anchor only).
+        const bool on = t.cursorLock.locked();
+        if (g_toggleCarriers.hide == wind::ToggleCarrier::RideInspect) t.cursorHidden = on;
+        if (g_toggleCarriers.anchor == wind::ToggleCarrier::RideInspect) t.viewFixed = on;
+        if (g_toggleCarriers.hide == wind::ToggleCarrier::RideInspect || g_toggleCarriers.anchor == wind::ToggleCarrier::RideInspect)
+            wind::Log(wind::LogLevel::Info, "core", "inspect %s, with%s%s", on ? "on" : "off",
+                      g_toggleCarriers.hide == wind::ToggleCarrier::RideInspect ? " hide pointer" : "",
+                      g_toggleCarriers.anchor == wind::ToggleCarrier::RideInspect ? " anchor" : "");
     }
     t.lockKeyWasDown = lockDown;
     // Tell the mouse hook whether Inspect is on (so it swallows real clicks and routes them to the look
@@ -2854,18 +2873,55 @@ static void RegisterHideCursorHotkey(HWND hwnd, int vk, int mods) {
 }
 
 // Anchor to centre (#512): the same RegisterHotKey toggle as the hide-cursor key.
+static int g_registeredFixedMods = 0;
 static void RegisterFixedViewHotkey(HWND hwnd, int vk, int mods) {
     if (g_registeredFixedVk != 0) {
         UnregisterHotKey(hwnd, kFixedViewHotkeyId);
-        g_registeredFixedVk = 0;
+        g_registeredFixedVk = 0; g_registeredFixedMods = 0;
     }
     if (vk != 0) {
         if (RegisterHotKey(hwnd, kFixedViewHotkeyId, WinModsFromBitmask(mods), vk)) {
-            g_registeredFixedVk = vk;
+            g_registeredFixedVk = vk; g_registeredFixedMods = mods;
         } else {
             wind::Log(wind::LogLevel::Warn, "core", "anchor key vk=%d mods=%d taken (err %lu)",
                       vk, mods, GetLastError());
         }
+    }
+}
+
+// Toggles that share one key (#632). A toggle on Inspect's combo gets no RegisterHotKey: the hook
+// swallows that key, and if it did not (swallow off) the toggle would fire twice. The anchor on Hide's
+// combo rides Hide's registration (a second RegisterHotKey on one combo fails). Registrations change
+// only when the combo a hotkey should own changes; a failed one is retried on the next reload.
+static void UpdateToggleKeys(HWND hwnd, const Config& c) {
+    g_toggleCarriers = wind::PickToggleCarriers(c.hideCursorVk, c.hideCursorMods, c.cursorLockVk, c.cursorLockMods,
+                                                c.fixedViewVk, c.fixedViewMods);
+    const bool hideOwn = g_toggleCarriers.hide == wind::ToggleCarrier::Own;
+    const bool fixedOwn = g_toggleCarriers.anchor == wind::ToggleCarrier::Own;
+    const int hv = hideOwn ? c.hideCursorVk : 0, hm = hideOwn ? c.hideCursorMods : 0;
+    const int fv = fixedOwn ? c.fixedViewVk : 0, fm = fixedOwn ? c.fixedViewMods : 0;
+    if (hv != g_registeredHideVk || hm != g_registeredHideMods) RegisterHideCursorHotkey(hwnd, hv, hm);
+    if (fv != g_registeredFixedVk || fm != g_registeredFixedMods) RegisterFixedViewHotkey(hwnd, fv, fm);
+    const bool hideRides = g_toggleCarriers.hide == wind::ToggleCarrier::RideInspect;
+    const bool anchorRides = g_toggleCarriers.anchor == wind::ToggleCarrier::RideInspect
+                          || g_toggleCarriers.anchor == wind::ToggleCarrier::RideHide;
+    if (hideRides || anchorRides)
+        wind::Log(wind::LogLevel::Info, "core", "shared toggle key: hide=%s anchor=%s",
+                  hideRides ? "on Inspect's key" : "own",
+                  g_toggleCarriers.anchor == wind::ToggleCarrier::RideInspect ? "on Inspect's key"
+                  : g_toggleCarriers.anchor == wind::ToggleCarrier::RideHide ? "on Hide's key" : "own");
+}
+// Can any key still flip this toggle (#628)? Own means Inspect's hook key, or a hotkey that registered.
+static bool ToggleHasTrigger(ToggleId id) {
+    const bool inspectKey = g_toggleCarriers.inspect == wind::ToggleCarrier::Own;
+    const wind::ToggleCarrier c = id == ToggleId::Hide ? g_toggleCarriers.hide
+                                : id == ToggleId::Anchor ? g_toggleCarriers.anchor : g_toggleCarriers.inspect;
+    switch (c) {
+        case wind::ToggleCarrier::Own:
+            return id == ToggleId::Inspect ? true : id == ToggleId::Hide ? g_registeredHideVk != 0 : g_registeredFixedVk != 0;
+        case wind::ToggleCarrier::RideInspect: return inspectKey;
+        case wind::ToggleCarrier::RideHide:    return g_registeredHideVk != 0;
+        default:                               return false;
     }
 }
 
@@ -2975,7 +3031,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_HOTKEY && wp == kQuitHotkeyId) { PostQuitMessage(0); return 0; }
     if (msg == WM_HOTKEY && wp == kHideCursorHotkeyId) {
-        if (g_tick) g_tick->cursorHidden = !g_tick->cursorHidden;
+        if (g_tick) {
+            g_tick->cursorHidden = !g_tick->cursorHidden;
+            if (g_toggleCarriers.anchor == wind::ToggleCarrier::RideHide) {   // one key for both (#632)
+                g_tick->viewFixed = g_tick->cursorHidden;
+                wind::Log(wind::LogLevel::Info, "core", "pointer %s, view anchor %s",
+                          g_tick->cursorHidden ? "hidden" : "shown", g_tick->viewFixed ? "on" : "off");
+            }
+        }
         return 0;
     }
     if (msg == WM_HOTKEY && wp == kFixedViewHotkeyId) {   // anchor to centre (#512); the tick applies it
@@ -3196,8 +3259,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                   fallback ? "using Ctrl+Alt+Q" : "Ctrl+Alt+Q taken too, tray Quit only");
     }
     g_hdrOn.store(PrimaryHdrOn());   // colour filter space (#288), refreshed on WM_DISPLAYCHANGE + 1 Hz while on
-    RegisterHideCursorHotkey(hwnd, cfg.hideCursorVk, cfg.hideCursorMods);
-    RegisterFixedViewHotkey(hwnd, cfg.fixedViewVk, cfg.fixedViewMods);
+    UpdateToggleKeys(hwnd, cfg);   // Hide pointer and anchor hotkeys; toggles sharing a key (#632)
     RegisterQuickZoomHotkey(hwnd, (cfg.quickZoomHotkeyMode && cfg.quickZoomVk) ? cfg.quickZoomVk : 0,
                             cfg.quickZoomMods);
 

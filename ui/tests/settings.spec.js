@@ -500,9 +500,9 @@ test('keybind safety: typing keys and system combos are refused and the row keep
   await expect(key(page, '__zoomOut').locator('.kc.live')).toBeVisible();
   await expect(key(page, '__zoomOut').locator('.refusal')).toContainText('Add Ctrl, Alt or Win');
   expect(await persisted(page, 'zoomOutVk2')).toBeUndefined();
-  await page.keyboard.press('F2');
+  await page.keyboard.press('F7');   // F2 is Inspect's key in this mock: a clash (#628)
   await expect(key(page, '__zoomOut').locator('.kc.live')).toHaveCount(0);
-  expect(await persisted(page, 'zoomOutVk2')).toBe('113');
+  expect(await persisted(page, 'zoomOutVk2')).toBe('118');
 });
 
 test('a modifier alone never binds; the row keeps listening', async ({ page }) => {
@@ -525,6 +525,24 @@ test('Hotkeys: Hide pointer takes one key and no mouse button', async ({ page })
   expect(await persisted(page, 'hideCursorVk')).toBe('119');
   await expect(boxes(page, '__hideCursor')).toHaveText(['F8']);
   await expect(key(page, '__hideCursor').locator('.kc.ghost')).toHaveCount(0);   // one binding only
+});
+
+test('Hotkeys: Hide pointer and Inspect may share one key; a zoom key on it is refused (#632, #628)', async ({ page }) => {
+  await page.goto('/');
+  await key(page, '__hideCursor').locator('.kc.ghost').click();
+  await page.keyboard.press('F9');
+  expect(await persisted(page, 'hideCursorVk')).toBe('120');
+  await boxes(page, '__cursorLock').first().click();   // the mock binds Inspect to F2: record it again
+  await page.keyboard.press('F9');
+  expect(await persisted(page, 'cursorLockVk')).toBe('120');   // toggles share: one press runs both
+  await expect(boxes(page, '__cursorLock')).toHaveText(['F9']);
+  await key(page, '__zoomOut').locator('.kc.ghost').click();
+  await page.keyboard.press('F9');
+  await expect(key(page, '__zoomOut').locator('.refusal')).toHaveText(/F9 is already used by (Hide pointer|Inspect mode)\./);
+  expect(await persisted(page, 'zoomOutVk2')).toBeUndefined();
+  await expect(key(page, '__zoomOut').locator('.kc.live')).toBeVisible();   // still listening for another key
+  await page.keyboard.press('F7');
+  expect(await persisted(page, 'zoomOutVk2')).toBe('118');
 });
 
 // ---- Hotkeys: pan ---------------------------------------------------------------------------------

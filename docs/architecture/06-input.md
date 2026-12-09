@@ -68,6 +68,30 @@ Bound inputs are eaten so they never also fire in the focused app.
   not the hook, so `noSwallowApps` does not free them. A combo another app (or another Wind key)
   already owns fails to register; Wind logs a Warn instead of leaving a silently dead key.
 
+## Keys that share a combo (#632, #628)
+
+`src/input/shared_toggles.h`, mirrored in `ui/src/lib/keybindRules.js` (`keyPairVerdict`); both are
+tested against `tests/fixtures/key_share_cases.txt`.
+
+- **The three toggles may share an exact combo** (Hide pointer, Inspect, Anchor to centre): one press
+  toggles all of them. `PickToggleCarriers` picks what fires each one, recomputed by `UpdateToggleKeys`
+  at start and on every reload:
+  - A toggle on Inspect's combo gets no `RegisterHotKey` (the hook swallows that key, and with
+    swallowing off it would fire twice). Inspect's key edge copies Inspect's new state to it.
+  - Anchor on Hide's combo (without Inspect) rides Hide's one registration; `WM_HOTKEY` copies Hide's
+    new state to it (a second `RegisterHotKey` on one combo fails).
+  - A toggle riding Inspect's key follows the hook's rules, so in a `noSwallowApps` app that key also
+    reaches the app (its own `RegisterHotKey` would have suppressed it).
+  - Riders copy the leader's state rather than flipping on their own, so they stay in step even after
+    one is cleared alone (device-lost clears Inspect and the anchor, not Hide).
+- **Every other overlap is a clash**, refused when the key is recorded in Settings
+  (`findKeyClash`): the same combo on two rows that are not both toggles, a hook key whose modifiers
+  are a subset of another row's on the same key (a hook bind on F9 also eats Ctrl+F9), and Win+Esc.
+  Switched-off rows and quick zoom outside hotkey mode count as unbound. A clash already in an ini is
+  left alone (not in `droppedBinds`), so no saved setup is stripped.
+- A toggle no key can reach any more after a reload (switch off, key cleared, profile switch, a
+  failed registration) is switched off (`ToggleHasTrigger`).
+
 ## Bind rules
 
 **One rule set for every bind:** `src/input/keybind_rules.h` (`CheckKeyBind`, `CheckWheelBind`,
