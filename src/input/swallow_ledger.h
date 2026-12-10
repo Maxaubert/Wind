@@ -15,6 +15,12 @@ public:
     void markDown(size_t i) { if (i < N) s_[i].store(true, std::memory_order_relaxed); }
     // An UP arrived: true iff its DOWN was swallowed (the record is consumed either way).
     bool consumeUp(size_t i) { return i < N && s_[i].exchange(false, std::memory_order_relaxed); }
+    // Hook UP path (#631): consumes the record and swallows only if we swallowed its DOWN AND the
+    // OS does not currently hold the input down (GetAsyncKeyState pre-event state inside an LL
+    // hook). When Windows timed out the hook on DOWN (letting DOWN reach the OS while the hook
+    // still finished late and marked the ledger) or the input was already stranded down, letting
+    // the UP pass through clears the OS state instead of trapping it.
+    bool consumeUp(size_t i, bool systemHeld) { return consumeUp(i) && !systemHeld; }
     // Auto-repeat of a held key: still swallowed iff the first DOWN was.
     bool isSet(size_t i) const { return i < N && s_[i].load(std::memory_order_relaxed); }
     void clear(size_t i) { if (i < N) s_[i].store(false, std::memory_order_relaxed); }

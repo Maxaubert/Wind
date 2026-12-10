@@ -11,6 +11,20 @@ namespace wind {
 // (0 = none); mods = required modifiers; dir 1 = zoom in, 2 = zoom out.
 struct ButtonSlot { int button = 0; int mods = 0; int dir = 0; };
 
+// Win32 virtual-key code for a Wind button id (1=XBUTTON1, 2=XBUTTON2, 3=LBUTTON, 4=RBUTTON,
+// 5=MBUTTON). GetAsyncKeyState reads physical mouse buttons regardless of SM_SWAPBUTTON, matching
+// WH_MOUSE_LL's WM_LBUTTON*/WM_RBUTTON*/WM_XBUTTON* messages (#631). 0 for anything else.
+inline constexpr int ButtonVk(int buttonId) {
+    switch (buttonId) {
+        case 1: return 0x05;   // VK_XBUTTON1
+        case 2: return 0x06;   // VK_XBUTTON2
+        case 3: return 0x01;   // VK_LBUTTON
+        case 4: return 0x02;   // VK_RBUTTON
+        case 5: return 0x04;   // VK_MBUTTON
+        default: return 0;
+    }
+}
+
 // Every required modifier is held; extra modifiers do not disqualify (like the key combos).
 inline bool ModsSatisfied(int bindMods, int held) { return (held & bindMods) == bindMods; }
 
