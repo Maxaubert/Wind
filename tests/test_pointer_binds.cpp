@@ -20,6 +20,17 @@ TEST_CASE("the more specific bind wins when two slots share a button") {
     CHECK(PickButtonSlot(s, 2, 3, kModCtrl | kModAlt) == 0);
     CHECK(PickButtonSlot(s, 2, 3, kModCtrl | kModAlt | kModShift) == 1);
 }
+TEST_CASE("ButtonVk maps Wind button ids 1..5 to Win32 physical mouse VKs (#631)") {
+    CHECK(ButtonVk(1) == 0x05);   // VK_XBUTTON1
+    CHECK(ButtonVk(2) == 0x06);   // VK_XBUTTON2
+    CHECK(ButtonVk(3) == 0x01);   // VK_LBUTTON
+    CHECK(ButtonVk(4) == 0x02);   // VK_RBUTTON
+    CHECK(ButtonVk(5) == 0x04);   // VK_MBUTTON
+    CHECK(ButtonVk(0) == 0);
+    CHECK(ButtonVk(6) == 0);      // wheel up has no VK
+    CHECK(ButtonVk(-1) == 0);
+}
+
 TEST_CASE("the mask keystroke is needed only with Alt or Win held") {
     CHECK(NeedsMaskKey(kModAlt));
     CHECK(NeedsMaskKey(kModWin | kModShift));

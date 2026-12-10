@@ -63,6 +63,14 @@ static std::atomic<bool> g_maskedThisHold{false};
 // land after a newer one and strand a direction as held (#301).
 static std::atomic_flag g_publishLock = ATOMIC_FLAG_INIT;
 
+static_assert(ButtonVk(1) == VK_XBUTTON1 && ButtonVk(2) == VK_XBUTTON2 &&
+              ButtonVk(3) == VK_LBUTTON  && ButtonVk(4) == VK_RBUTTON  && ButtonVk(5) == VK_MBUTTON,
+              "ButtonVk must match Win32 mouse virtual-key codes");
+
+// Inside a WH_KEYBOARD_LL / WH_MOUSE_LL callback, GetAsyncKeyState returns the pre-event OS state:
+// true means Windows currently believes this physical key/button is held down (#494, #631).
+static inline bool SystemHoldsVk(int vk) { return vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
 // The modifiers held right now (bit 1 Ctrl, 2 Alt, 4 Shift, 8 Win). Modifiers are never swallowed,
 // so the async state is current for them even inside the hook.
 static int HeldModsNow() {
@@ -248,6 +256,7 @@ void InputRouter::rawButtonUp(int xbuttonId, uint32_t eventTimeMs) {
     // UP landing after the hook's next DOWN would silently end a zoom hold until re-pressed.
     if (hookActive() && RawUpIsStale(btnLastHookDownMs_[xbuttonId].load(std::memory_order_relaxed), eventTimeMs)) return;
     setButtonState(xbuttonId, false);
+    g_swallowedDown.clear(xbuttonId);
 }
 void InputRouter::noteHookKeyDown(int vk, uint32_t eventTimeMs) {
     if (vk > 0 && vk < 256) kbLastHookDownMs_[vk].store(PackEventStamp(eventTimeMs), std::memory_order_relaxed);
@@ -302,7 +311,7 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wParam, LPARAM lParam) {
                     // an auto-repeat whose DOWN the system already saw unhooked. Inside an LL hook
                     // GetAsyncKeyState is the pre-event state, so "already down" means exactly that,
                     // and swallowing now would eat the UP and leave the key stuck down (review #494).
-                    const bool systemSawDown = (GetAsyncKeyState(vk) & 0x8000) != 0;
+                    const bool systemSawDown = SystemHoldsVk(vk);
                     const int held = HeldModsNow();
                     if (!systemSawDown && g_router->swallowEnabled() && g_router->keyBindMatches(vk, held)) {
                         g_kbSwallowedDown.markDown(vk);
@@ -316,10 +325,10 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wParam, LPARAM lParam) {
                 } else {
                     swallow = g_kbSwallowedDown.isSet(vk);
                 }
-            } else { // up: swallow iff we swallowed its DOWN, so the system's down/up view stays balanced.
+            } else { // up: swallow iff we swallowed its DOWN and the OS does not hold it down (#631).
                 g_kbPressed[vk].store(false);
                 WakeMain();
-                if (g_kbSwallowedDown.consumeUp(vk)) swallow = true;
+                if (g_kbSwallowedDown.consumeUp(vk, SystemHoldsVk(vk))) swallow = true;
             }
             if (swallow) return 1; // eat the key so the focused app never sees the zoom/recenter bind
         }
@@ -355,7 +364,7 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam) {
                     g_btnMods[cb].store(mods, std::memory_order_relaxed);
                     g_btnDir[cb].store(dir, std::memory_order_relaxed);
                     PublishButtonHeld(g_router->state());
-                    if (g_router->swallowEnabled() && g_router->keyboardHookWanted()) {
+                    if (!SystemHoldsVk(ButtonVk(cb)) && g_router->swallowEnabled() && g_router->keyboardHookWanted()) {
                         g_swallowedDown.markDown(cb);
                         if (NeedsMaskKey(held)) InjectMaskKey();
                         return 1;
@@ -366,9 +375,9 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 g_swallowedDown.clear(cb);
             } else if (cb && cbUp) {
                 if (g_btnDir[cb].exchange(0, std::memory_order_relaxed) != 0) PublishButtonHeld(g_router->state());
-                // Balanced: swallow an up iff we swallowed its down, even if the modifiers were
-                // released in between, so the app never sees a lone click-up.
-                if (g_swallowedDown.consumeUp(cb)) return 1;
+                // Balanced + self-healing (#631): swallow an up iff we swallowed its down and the
+                // OS does not currently hold the button down (e.g. after a hook timeout on DOWN).
+                if (g_swallowedDown.consumeUp(cb, SystemHoldsVk(ButtonVk(cb)))) return 1;
             }
             // Scroll-wheel zoom: a notch with the bound modifiers held zooms instead of scrolling.
             // Wheel up / down are zoom binds (#318, button codes 6/7 in the zoom slots); the legacy
@@ -429,9 +438,10 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam) {
             g_router->setButtonState(id, down);
             bool swallow = false;
             if (down) {
-                // Swallow the DOWN only if it matched a zoom bind now (modifiers included, #285);
-                // remember it so the matching UP is swallowed too (balanced down/up view).
-                if (g_router->swallowEnabled() && g_btnDir[id].load(std::memory_order_relaxed) != 0) {
+                // Swallow the DOWN only if the OS does not already hold the button down (#631) and
+                // it matched a zoom bind now (modifiers included, #285); remember it so the matching
+                // UP is swallowed too (balanced down/up view).
+                if (!SystemHoldsVk(ButtonVk(id)) && g_router->swallowEnabled() && g_btnDir[id].load(std::memory_order_relaxed) != 0) {
                     g_swallowedDown.markDown(id);
                     swallow = true;
                     const int held = HeldModsNow();
@@ -439,9 +449,11 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam) {
                 } else {
                     g_swallowedDown.clear(id);   // a stale record must not eat this press's UP
                 }
-            } else { // up: swallow iff we swallowed its DOWN. Never swallow an UP whose DOWN the
-                     // system already saw - that is exactly what left the button stuck-down.
-                if (g_swallowedDown.consumeUp(id)) {
+            } else { // up: swallow iff we swallowed its DOWN AND the OS does not hold it down (#631).
+                     // If Windows timed out MouseProc on DOWN (letting DOWN through while the hook
+                     // still ran late and marked the ledger) or the button was already stranded down,
+                     // passing UP through clears the stuck OS state instead of trapping it.
+                if (g_swallowedDown.consumeUp(id, SystemHoldsVk(ButtonVk(id)))) {
                     swallow = true;
                 }
             }

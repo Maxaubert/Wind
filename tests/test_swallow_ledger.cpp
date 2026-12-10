@@ -38,6 +38,25 @@ TEST_CASE("clear and clearAll drop the records; out-of-range ids are inert") {
     CHECK_FALSE(l.consumeUp(1000));
 }
 
+TEST_CASE("consumeUp with systemHeld=true lets UP pass through to heal a stuck OS state (#631)") {
+    SwallowLedger<6> l;
+    // Normal swallowed press: OS did not see DOWN, so UP is swallowed.
+    l.markDown(1);
+    CHECK(l.consumeUp(1, /*systemHeld=*/false));
+    CHECK_FALSE(l.isSet(1));
+
+    // Timed-out DOWN: OS saw DOWN (systemHeld=true) while late hook still marked the ledger.
+    // consumeUp must clear the record AND return false so the UP passes through to clear OS state.
+    l.markDown(1);
+    CHECK_FALSE(l.consumeUp(1, /*systemHeld=*/true));
+    CHECK_FALSE(l.isSet(1));
+    // Record was consumed: a later unrelated UP also passes through.
+    CHECK_FALSE(l.consumeUp(1, /*systemHeld=*/false));
+
+    // Unmarked slot with systemHeld=true stays false.
+    CHECK_FALSE(l.consumeUp(2, /*systemHeld=*/true));
+}
+
 TEST_CASE("a DOWN marked on one thread is consumed at most once per mark on another") {
     static SwallowLedger<2> l;
     std::atomic<int> consumed{0};

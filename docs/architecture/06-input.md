@@ -43,12 +43,15 @@ One mouse movement reaches both paths: the hook (latency-critical, stateless) an
 Bound inputs are eaten so they never also fire in the focused app.
 
 - **Balanced down/up.** A DOWN of a bound input is swallowed and recorded (`g_swallowedDown`,
-  `g_kbSwallowedDown`); an UP is swallowed only if its DOWN was. Swallowing an UP whose DOWN the
-  system saw leaves the input held system-wide (the stuck side-button bug, issue #113). A key the
-  system already holds down is never swallowed (#494): a reinstalled or resumed hook meets a held
-  key at its auto-repeat, and `GetAsyncKeyState` (the pre-event state inside an LL hook) shows the
-  system saw its DOWN. Any DOWN that is not swallowed, key, click or side button, clears a stale
-  record so its UP passes.
+  `g_kbSwallowedDown`); an UP is swallowed only if its DOWN was and the OS does not currently hold
+  the input down (`GetAsyncKeyState`, the pre-event state inside an LL hook, #631). Swallowing an UP
+  whose DOWN the system saw leaves the input held system-wide (issue #113, #631): for example, when
+  Windows times out `MouseProc` on `WM_XBUTTONDOWN` during a hitch, the OS marks the button held
+  even though the late callback still marks `g_swallowedDown`; checking `GetAsyncKeyState` on UP
+  lets the release pass through and clear the stuck OS state instead of trapping it across future
+  swallowed pairs. An input the system already holds down is also never swallowed on DOWN (#494,
+  #631). Any DOWN that is not swallowed, key, click or side button, clears a stale record so its UP
+  passes.
 - **No stranded keys.** Key records are cleared on a key remap (`setKeys`; `setPanKeys` keeps the
   swallow records). Button records are NOT cleared by a remap (`setButtonBinds`, #301): an UP whose
   DOWN was swallowed must still be swallowed, or the app sees a lone XBUTTONUP (browser Back).
@@ -128,8 +131,8 @@ Both hooks have a Raw Input backstop for lost UP events, in the `WM_INPUT` handl
 
 - **Keyboard:** `RI_KEY_BREAK` calls `rawKeyUp`. Raw Input still delivers the UP an evicted hook
   missed, which would otherwise leave a zoom bind held forever.
-- **Mouse:** button UPs call `rawButtonUp`. UP only, so the net can clear held state but never set
-  it.
+- **Mouse:** button UPs call `rawButtonUp`. UP only, so the net can clear held state (and drop any
+  stale `g_swallowedDown` record, matching `rawKeyUp`) but never set it.
 - **Reordering guard.** `WM_INPUT` drains up to a tick late, so a raw UP can arrive after the hook
   recorded the next press. The net skips the clear when the hook recorded a DOWN for that input
   AFTER the UP, comparing event times (`GetMessageTime()` of the `WM_INPUT` against the hook
