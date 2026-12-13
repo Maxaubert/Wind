@@ -690,7 +690,7 @@ plain `f8`/`f9`. A Karabiner rule limited to vendor 5426 / product 170 maps F9 -
 Ctrl+C would interrupt). The rule lives in `~/.config/karabiner/karabiner.json`, not in this repo.
 
 macOS has key codes for F1-F20 only, so Wind cannot bind F21-F24. A second rule in the same file
-(all devices, 2026-12-13) maps F24 -> F13. A plain F1-F12 is a media key on the Mac (F1 =
+(all devices, 2026-12-13) maps F24 -> F13 and F23 -> F16 (F14/F15 are macOS brightness keys). A plain F1-F12 is a media key on the Mac (F1 =
 brightness) unless Fn is held or "Use F1, F2, etc. keys as standard function keys" is on.
 
 ## The tick's phases (`Magnifier.step`, 2026-11-18)
