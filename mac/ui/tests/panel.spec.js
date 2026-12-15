@@ -127,11 +127,19 @@ test('the engine field opens Wind\'s list below it and picks', async ({ page }) 
   // The page reports a taller window while the list hangs below the card.
   const h = (await sent(page, 'panelSize')).at(-1).h;
   expect(h).toBeGreaterThanOrEqual(Math.ceil(lb.y + lb.height));
+  // Every option is really there to see and click: a box says nothing about an ancestor that clips it
+  // (body's own overflow cut the list at the card's bottom). Checked before any click, which may scroll it.
+  expect(await list.getByRole('option').evaluateAll((els) => els.map((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.bottom - 2));
+  }))).toEqual([true, true, true]);
   await list.getByRole('option', { name: 'Render' }).click();
   await expect(list).toHaveCount(0);
   await expect(field.locator('.ev')).toHaveText('Render');
   expect(await actions(page)).toEqual(['setEngine:draw']);
   // Keyboard: open, down, Enter; Esc closes the list before the panel.
+  // The pointer leaves first: resting where the list opens, it would take the highlight from the keys.
+  await page.mouse.move(5, 600);
   await field.focus();
   await page.keyboard.press('Enter');
   await page.keyboard.press('ArrowDown');

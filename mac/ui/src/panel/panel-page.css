@@ -1,7 +1,9 @@
 /* Copyright (c) 2026 Max Aubert. All rights reserved.
    Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary */
 /* The panel page: clear (the window is transparent), no scrolling, no selection, the Mac system fonts. */
-html.panel-page, html.panel-page body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+html.panel-page, html.panel-page body { margin: 0; padding: 0; background: transparent; }
+/* On html only: with it on body too, body clips at its own box (the card) and cuts the engine list below it. */
+html.panel-page { overflow: hidden; }
 html.panel-page { color-scheme: dark; }
 *, *::before, *::after { -webkit-user-select: none; user-select: none; }
 img, svg { -webkit-user-drag: none; }
