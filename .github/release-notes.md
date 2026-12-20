@@ -1,5 +1,9 @@
 Fullscreen magnifier for Windows with smooth zoom that keeps tracking the mouse in games.
 
+## What's new
+
+__WHATS_NEW__
+
 ## Install
 
 Download **Wind-Setup-x64-__VERSION__.exe** below and run it (`Wind-Setup-x64.exe` is the same
