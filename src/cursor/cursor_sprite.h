@@ -35,7 +35,7 @@ public:
     ShapeStatus refreshShape();
     // The shape source changed under an unchanged handle (a pointer scheme or size change, review
     // #494): the next refreshShape() repaints.
-    void invalidateShape() { lastCursor_ = nullptr; }
+    void invalidateShape() { lastCursor_ = nullptr; arrowSettle_ = {}; }
     void moveTo(int desktopX, int desktopY);
     void reapplyPosition();   // re-place after a hotspot change (the crosshair centres its hotspot)
     void show();

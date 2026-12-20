@@ -13,14 +13,15 @@
     const dt = last ? t - last : 16; last = t;
     p = Math.max(0, Math.min(1, p + (holding ? dt / ms : -dt / 250)));
     // Full: the success state shows for a moment (tick, done label, a small pop), then the action runs.
-    if (p >= 1 && !done) { done = true; holding = false; raf = 0; status = doneLabel; timer = setTimeout(onConfirm, 650); return; }
+    if (p >= 1 && !done) { done = true; holding = false; raf = 0; status = doneLabel; timer = setTimeout(() => { timer = 0; onConfirm(); }, 650); return; }
     if (p > 0 || holding) raf = requestAnimationFrame(frame); else { raf = 0; last = 0; }
   }
   function start() { if (done) return; holding = true; status = ''; if (!raf) { last = 0; raf = requestAnimationFrame(frame); } }
   function stop() { if (!holding) return; holding = false; if (p < 1) status = 'Not removed'; }
   const keyDown = (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); start(); } };
   const keyUp = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); stop(); } };
-  onDestroy(() => { cancelAnimationFrame(raf); clearTimeout(timer); });
+  // Closing the page during the success pause still runs the action: the button already said it was done.
+  onDestroy(() => { cancelAnimationFrame(raf); if (timer) { clearTimeout(timer); timer = 0; onConfirm(); } });
 </script>
 
 <button type="button" class="hold" class:done style:--p={p} aria-label={ariaLabel ?? label}

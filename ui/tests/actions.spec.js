@@ -308,6 +308,47 @@ test('dragging a program up changes the order', async ({ page }) => {
   await expect(page.locator('h1')).toHaveText('Actions');
 });
 
+test('remove: leaving the page during the Removed moment still removes it (audit 2026-12-20)', async ({ page }) => {
+  await open(page, 'a.exe:front:on:|b.exe:running:on:');
+  await page.getByRole('button', { name: /^Settings for b\.exe/ }).click();
+  const hold = page.getByRole('button', { name: 'Hold to remove b.exe' });
+  const box = await hold.boundingBox();
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await expect(hold).toHaveClass(/done/, { timeout: 3000 });
+  await page.mouse.up();
+  await page.locator('.side .it[data-g="prefs"]').click();             // away before the action would run
+  await expect.poll(() => actions(page)).toBe('a.exe:front:on:');
+});
+
+test('the open page follows its program when an outside edit adds or removes rules before it', async ({ page }) => {
+  await openProgram(page, 'a.exe:front:on:|b.exe:front:on:', 'b.exe');
+  await page.evaluate(() => { window.__live.actions = 'b.exe:front:on:'; });   // the ini file was edited by hand
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('h1')).toHaveText('b.exe');
+  await page.evaluate(() => { window.__live.actions = 'a.exe:front:on:'; });   // and now b.exe is gone
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('h1')).toHaveText('Actions');
+  expect(await actions(page)).toBe('a.exe:front:on:');
+});
+
+test('dragging while a removed row folds away does not bring it back', async ({ page }) => {
+  await open(page, 'a.exe:front:on:|b.exe:front:on:|c.exe:front:on:');
+  await page.getByRole('button', { name: /^Settings for a\.exe/ }).click();
+  await page.getByRole('button', { name: 'Hold to remove a.exe' }).focus();
+  await page.keyboard.down(' ');
+  await expect(page.locator('h1')).toHaveText('Actions', { timeout: 3000 });
+  await page.keyboard.up(' ');
+  const ic = (i) => page.locator('.tlist .trow').nth(i).locator('.ic').first();
+  const a = await ic(2).boundingBox(), b = await ic(1).boundingBox();
+  await page.mouse.move(a.x + 8, a.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 8, b.y + 4, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(1000);
+  expect(await actions(page)).not.toContain('a.exe');
+});
+
 for (const [w, h] of [[420, 700], [820, 560], [1280, 900]]) {
   test(`list, page and dialog fit at ${w}x${h}`, async ({ page }, info) => {
     await page.setViewportSize({ width: w, height: h });

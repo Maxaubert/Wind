@@ -106,6 +106,11 @@ void ZoomController::setLevel(double l) {
     target_ = 0.0; wheelVel_ = 0.0;   // a snap (quick zoom, keep-level) cancels any wheel glide
     level_ = std::min(maxLevel_, std::max(minLevel_, l));
 }
+void ZoomController::setMaxLevel(double maxLevel) {
+    maxLevel_ = std::max(minLevel_, maxLevel);
+    level_ = std::min(maxLevel_, level_);
+    if (target_ > maxLevel_) target_ = maxLevel_;
+}
 
 QuickZoomResult ApplyQuickZoom(double cur, double stored, double def, double maxLevel) {
     constexpr double kEps = 1e-6;
