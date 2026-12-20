@@ -199,9 +199,16 @@ flowchart TD
   `tests/test_version.cpp` fails when `WIND_VERSION_STR` drifts from the three numbers.
 - Each release carries the installer twice: `Wind-Setup-x64-<ver>.exe` and the stable name
   `Wind-Setup-x64.exe`, so `releases/latest/download/Wind-Setup-x64.exe` always serves the newest.
-- Release notes come from `.github/release-notes.md`; the workflow fills `__VERSION__`,
+- **What's new** (`CHANGELOG.md`, for the Mac `mac/CHANGELOG.md`): one section `## <version>` per
+  version, in plain words for users. The release page shows it at the top; without a section for the
+  current version nothing is released. `changelog.yml` checks every PR with `tools/changelog.ps1`: a
+  change to files that end up in an app needs a new version and its section. Docs, tests, tooling,
+  workflows and npm package updates do not. `ui-shared/src` ships in both apps, so a new version of
+  either one covers it.
+- Release notes come from `.github/release-notes.md`; the workflow fills `__WHATS_NEW__`, `__VERSION__`,
   `__SHA256__` and `__COMMIT__`. The trigger skips `*.md`, `docs/**` and `tools/testenv/**`, but takes
-  back what ships with the installer: `LICENSE`, `THIRD-PARTY-NOTICES.md` and the release notes.
+  back what ships with the installer (`LICENSE`, `THIRD-PARTY-NOTICES.md`), the release notes and
+  `CHANGELOG.md`.
 - Tests gate the build: the doctest suite, the JS keybind-rule test and the Playwright UI suite
   must all pass before anything is published. A concurrency group serializes runs.
 - The build itself (version read, test gates, `tools/release.ps1`) is the composite action
