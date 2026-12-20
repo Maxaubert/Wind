@@ -7,6 +7,7 @@ version. See `docs/architecture/11-build-test-release.md`.
 
 - New: Actions. Give a program its own settings, used while it is in front or while it runs. It replaces profiles.
 - New: an info icon on each program shows the settings it changes, and Remove is a hold-to-confirm button on the program's page.
+- New: Wind tells you when a new version is out. It checks when it starts and shows what is new; Download opens the release page. Check for updates is on the About page.
 - Fixed: the Wind cursor stays on top of other accessibility overlays, the emoji panel and the clipboard history.
 - Fixed: in Settings, Browse in Add a program now adds the program you pick, also for apps from the Microsoft Store.
 

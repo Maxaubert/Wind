@@ -170,6 +170,21 @@ sequenceDiagram
 - **A keybind row stores all its keys together** (`keysOf`). `Bindings` and `PanBinding` pass `'arm'` and
   `'cancel'` to `live()`, so a cancelled recording leaves a following row following.
 
+## Updates
+
+The newest release is checked in two places, both through `src/platform/update_check.*` (WinHTTP GET of
+GitHub's `releases/latest`, a pure parser with tests in `tests/test_update_check.cpp`):
+- WindTray, 8 s after it starts, on a thread. When the release is newer it starts `WindConfig.exe --update`
+  (at most once a day per version, `update.last` next to the ini). WindConfig injects `openUpdate` once, or,
+  when Settings is already open, the running window gets `WM_APP_SHOW_UPDATE` and posts `showUpdate`.
+- Check for updates on the About page posts `checkUpdate`; a worker answers `updateInfo` with status
+  `available` (version, sizeMb, notes), `none`, `error` or `test`.
+
+The page (`ui/src/update/`) shows a teal pill at the bottom of the sidebar and the What's new panel. A real
+update offers Download: `openRelease` with the version, and the host opens the release page built from that
+number only. Wind does not install updates itself yet. `updateTest=1` (a UI-only key, never written by Wind
+or Setup) answers `test`: a pretend update with a pretend install, progress and Restart, for trying the look.
+
 ## Tray menu page
 
 `ui-shared/src/tray/ItemListsPage.svelte` with `DragList.svelte` (shared with the Mac's Menu bar page); the

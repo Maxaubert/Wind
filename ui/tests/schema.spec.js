@@ -26,7 +26,7 @@ const OLD_BIND_KEYS = [
   'hideCursorVk', 'hideCursorMods', 'cursorLockVk', 'cursorLockMods',
   'fixedViewVk', 'fixedViewMods',   // anchor to centre (#512), added after the regroup
 ];
-const NEW_KEYS = ['renderScaling', 'txNativeCursor', 'uiPalette', '__addProgram', '__diagnostics', '__openIni', 'trayPerf', 'trayPinned', 'showAdvanced', 'trackJava', 'wheelZoomSpeed', 'colorSatPct', '__fixedView'];
+const NEW_KEYS = ['renderScaling', 'txNativeCursor', 'uiPalette', '__addProgram', '__diagnostics', '__openIni', 'trayPerf', 'trayPinned', 'showAdvanced', 'trackJava', 'wheelZoomSpeed', 'colorSatPct', '__fixedView', '__checkUpdate'];
 
 test('group ids, order and shape follow the spec', () => {
   expect(groups.map((g) => g.id)).toEqual(['hotkeys', 'zoom', 'view', 'actions', 'tray', 'prefs', 'about']);

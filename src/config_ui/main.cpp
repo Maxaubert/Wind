@@ -30,6 +30,8 @@
 #include "flyout_palettes.h"   // the theme colours (generated): the window background
 #include <vector>
 #include <winioctl.h>
+#include "update_check.h"
+#include "version.h"
 #include "resource.h"
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -55,6 +57,11 @@ static const UINT WM_APP_DIAG_DONE = WM_APP + 0x32;   // lParam = new std::wstri
 // Hand keyboard focus to the page (#514); wParam = COREWEBVIEW2_MOVE_FOCUS_REASON. Posted by the
 // MoveFocusRequested handler and by a second launch (the single-instance path, another process).
 static const UINT WM_APP_FOCUS_PAGE = WM_APP + 0x33;
+// The update panel (#650). UPDATE_DONE: lParam = new std::string, the updateInfo message for the page.
+// SHOW_UPDATE: a second launch with --update (from the tray's startup check) asks this window to show it.
+static const UINT WM_APP_UPDATE_DONE = WM_APP + 0x34;
+static const UINT WM_APP_SHOW_UPDATE = WM_APP + 0x35;
+static bool g_openUpdate = false;   // launched with --update: the page opens the update panel
 static bool g_exporting = false;                       // a diagnostics export is running (UI thread only)
 static void CreateWebView(HWND hwnd);
 static HWND g_hwnd = nullptr;
@@ -114,7 +121,10 @@ static std::string SessionPayload(const std::string& live) {
         // "live": both engines are up and any engine applies without a restart (no Restart button).
         if (running != "render" && running != "transform" && running != "live") running.clear();
     }
-    return "\"values\":" + JsonObjectOf(wind::ReadIniValues(live)) +
+    // --update is used once: a recovered or reloaded page must not open the update panel again.
+    const bool openUpdate = g_openUpdate;
+    g_openUpdate = false;
+    return std::string(openUpdate ? "\"openUpdate\":true," : "") + "\"values\":" + JsonObjectOf(wind::ReadIniValues(live)) +
            (running.empty() ? std::string() : ",\"runningModel\":\"" + running + "\"");
 }
 static std::string UiPaletteOf(const std::string& live) {
@@ -178,6 +188,25 @@ static void PostConfig(ICoreWebView2* wv) {
 }
 // Diagnostics export (flush, copy every log and minidump, zip through PowerShell) takes seconds and
 // up to ~31 s worst case, so it runs on a worker thread; the window thread gets the result by message.
+// Check for updates: GitHub's newest release against this build, off the UI thread. updateTest=1 in the
+// ini answers "test", and the page then shows a pretend update.
+static DWORD WINAPI UpdateCheckThread(LPVOID) {
+    std::string ini, msg;
+    if (wind::ReadLiveIni(IniPath(), ini) && wind::ReadIniValues(ini)["updateTest"] == "1") {
+        msg = wind::UpdateInfoJson("test", WIND_VERSION_STR);
+    } else {
+        std::string json;
+        if (!wind::FetchLatestRelease(json)) msg = wind::UpdateInfoJson("error", WIND_VERSION_STR);
+        else {
+            const wind::ReleaseInfo r = wind::ParseLatestRelease(json);
+            msg = wind::IsNewerVersion(r.version, WIND_VERSION_STR) ? wind::UpdateInfoJson("available", WIND_VERSION_STR, &r)
+                                                                    : wind::UpdateInfoJson("none", WIND_VERSION_STR);
+        }
+    }
+    auto* out = new std::string(msg);
+    if (!g_hwnd || !PostMessageW(g_hwnd, WM_APP_UPDATE_DONE, 0, reinterpret_cast<LPARAM>(out))) delete out;
+    return 0;
+}
 static DWORD WINAPI ExportDiagnosticsThread(LPVOID) {
     auto* zip = new std::wstring(wind::ExportDiagnosticsToDesktop());
     if (!g_hwnd || !PostMessageW(g_hwnd, WM_APP_DIAG_DONE, 0, reinterpret_cast<LPARAM>(zip))) delete zip;
@@ -367,6 +396,13 @@ static void HandleWebMessage(ICoreWebView2* wv, const std::wstring& jsonW) {
         OnSetConfig(wv, j);
     } else if (type == "window") {
         OnWindowAction(wv, j);
+    } else if (type == "openRelease") {
+        // A real update: the release page, where the installer is. The link is built here from the
+        // version number; the page cannot hand over a link of its own.
+        const std::string url = wind::ReleasePageUrl(JsonField(j, "version"));
+        if (!url.empty()) ShellExecuteW(nullptr, L"open", Widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (type == "checkUpdate") {
+        if (HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, nullptr, 0, nullptr)) CloseHandle(t);
     } else if (type == "pickExe") {
         OnPickExe(wv);
     } else if (type == "listPrograms") {
@@ -490,6 +526,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_SETFOCUS && g_controller) {
         FocusPage(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        return 0;
+    }
+    if (m == WM_APP_UPDATE_DONE) {
+        std::unique_ptr<std::string> msg(reinterpret_cast<std::string*>(l));
+        if (g_webview && msg) g_webview->PostWebMessageAsJson(Widen(*msg).c_str());
+        return 0;
+    }
+    if (m == WM_APP_SHOW_UPDATE) {
+        if (g_webview) g_webview->PostWebMessageAsJson(L"{\"type\":\"showUpdate\"}");
         return 0;
     }
     if (m == WM_APP_DIAG_DONE) {
@@ -688,6 +733,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int) {
             // Activation moves focus into the page, but an already-active window gets no WM_ACTIVATE:
             // ask it directly as well (#514).
             PostMessageW(existing, WM_APP_FOCUS_PAGE, (WPARAM)COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, 0);
+            if (lpCmdLine && wcsstr(lpCmdLine, L"--update")) PostMessageW(existing, WM_APP_SHOW_UPDATE, 0, 0);
         }
         CloseHandle(mtx);
         return 0;
@@ -699,6 +745,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int) {
     wind::SweepStaleIniTmp(IniPath());   // temp files a killed Settings (installer taskkill) left behind
 
     bool onboard = lpCmdLine && wcsstr(lpCmdLine, L"--onboard") != nullptr;
+    g_openUpdate = lpCmdLine && wcsstr(lpCmdLine, L"--update") != nullptr;
     // Settings should never run without the magnifier, and never show the config page against a
     // not-yet-set-up config. So, when launched as Settings (no --onboard):
     //   - NOT set up yet  -> launch Wind.exe and exit. Wind sees onboarded==0 and runs the guided

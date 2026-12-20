@@ -368,7 +368,7 @@ for (const [w, h] of [[420, 700], [820, 560], [1280, 900]]) {
     await key(page, '__addProgram').getByRole('button').click();
     const box = await page.getByRole('dialog').boundingBox();
     expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= w && box.y + box.height <= h).toBe(true);
-    await page.locator('.wnd').evaluate((w) => Promise.all(w.getAnimations({ subtree: true }).map((a) => a.finished)));
+    await page.locator('.wnd').evaluate((w) => Promise.all(w.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))));
     await page.screenshot({ path: info.outputPath('add.png') });
   });
 }

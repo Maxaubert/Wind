@@ -175,6 +175,11 @@ export const groups = [
   { id: 'about', label: 'About', icon: 'about', desc: '', bottom: true,
     cards: [
       { caption: '', bare: true, rows: [{ key: '__about', type: 'about' }] },
+      // The updater (#650): the check is real, the install is still pretend.
+      { caption: '', rows: [
+        { key: '__checkUpdate', type: 'button', label: 'Check for updates', keywords: ['update', 'updates', 'upgrade', 'new version', 'latest', 'download', 'install', 'whats new', "what's new", 'release', 'changelog'],
+          desc: 'Wind also checks by itself when it starts', btn: 'Check', action: 'checkUpdate' },
+      ] },
     ] },
 ];
 

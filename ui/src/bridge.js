@@ -12,7 +12,7 @@ export function post(msg) {
 // getSession() resolves { values, runningModel } (runningModel: the engine the live Wind process runs, ''
 // when the host cannot tell). The first call after load is answered from window.__windInit (injected by
 // the host before the page runs); it is consumed once, so later calls (and a reload) always ask the host.
-const toSession = (m) => ({ values: m.values || {}, runningModel: m.runningModel || '' });
+const toSession = (m) => ({ values: m.values || {}, runningModel: m.runningModel || '', openUpdate: !!m.openUpdate });
 export function getSession() {
   const init = window.__windInit;
   if (init) {
