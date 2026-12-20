@@ -146,7 +146,7 @@
   }
   async function addProgram(exe) {
     adding = false;
-    let i = rules.findIndex((r) => r.exe.toLowerCase() === exe.toLowerCase());
+    let i = rules.findIndex((r) => r.when === 'front' && r.exe.toLowerCase() === exe.toLowerCase());
     if (i < 0) { i = rules.length; setRules([...rules, { exe, when: 'front', on: true, set: {} }]); }
     clearSearch();
     await select('actions');

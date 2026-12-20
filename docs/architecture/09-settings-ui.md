@@ -153,7 +153,7 @@ sequenceDiagram
 - **The list** reuses the tray's `DragList.svelte`. Each row: name, when it applies, the number of own
   settings, remove (with a prompt) and an on/off switch.
 - **Add a program** (`AddProgram.svelte`) lists the open programs (`listPrograms`) and has Browse. A
-  program that already has a rule opens instead of being added twice.
+  program that already has an in-front rule opens instead of being added twice.
 - **A program's page** shows every row of Hotkeys, Zoom and View, advanced rows too, with the same
   `SettingRow`. Values are the normal settings with the rule's own on top; `showIf` reads those.
 - **A changed row is the program's own** and carries a reset button. That button is the only sign of

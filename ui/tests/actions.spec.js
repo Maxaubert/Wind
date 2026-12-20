@@ -139,7 +139,7 @@ test('the program switches store 1, or nothing', async ({ page }) => {
   expect(await actions(page)).toBe('a.exe:front:on:');
 });
 
-test('the list: the switch and the trash do not open the page, remove asks first, keys reorder', async ({ page }) => {
+test('the list: the switch and the trash do not open the page, remove asks first', async ({ page }) => {
   await open(page, 'a.exe:front:on:maxLevel=5|b.exe:running:on:');
   const rows = page.locator('.tlist .trow');
   await expect(rows.locator('.d')).toHaveText(['In front, 1 own setting', 'Running, no own settings yet']);
@@ -153,6 +153,33 @@ test('the list: the switch and the trash do not open the page, remove asks first
   await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
   await expect(rows).toHaveCount(1);
   expect(await actions(page)).toBe('a.exe:front:off:maxLevel=5');
+});
+
+test('the list by keyboard: Enter opens, Space on the switch and trash acts there only, the grip reorders', async ({ page }) => {
+  await open(page, 'a.exe:front:on:|b.exe:front:on:');
+  await page.getByRole('switch', { name: 'Use the settings for a.exe' }).focus();
+  await page.keyboard.press('Space');
+  expect(await actions(page)).toBe('a.exe:front:off:|b.exe:front:on:');
+  await page.getByRole('button', { name: 'Remove a.exe' }).focus();
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('dialog', { name: 'Remove program' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.trow.picked')).toHaveCount(0);
+  await expect(page.locator('h1')).toHaveText('Actions');
+  await page.getByRole('button', { name: /^Reorder b\.exe/ }).focus();
+  for (const k of ['Space', 'ArrowUp', 'Space']) await page.keyboard.press(k);
+  await expect.poll(() => actions(page)).toBe('b.exe:front:on:|a.exe:front:off:');
+  await page.getByRole('button', { name: /^Settings for b\.exe/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('h1')).toHaveText('b.exe');
+});
+
+test('a program with a running rule can get an in-front rule too', async ({ page }) => {
+  await open(page, 'ChatGPT.exe:running:on:model=render');
+  await key(page, '__addProgram').getByRole('button').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'ChatGPT.exe' }).click();
+  expect(await actions(page)).toBe('ChatGPT.exe:running:on:model=render|ChatGPT.exe:front:on:');
+  await expect(key(page, '__when').locator('select')).toHaveValue('front');
 });
 
 test('dragging a program up changes the order', async ({ page }) => {
@@ -187,6 +214,7 @@ for (const [w, h] of [[420, 700], [820, 560], [1280, 900]]) {
     await key(page, '__addProgram').getByRole('button').click();
     const box = await page.getByRole('dialog').boundingBox();
     expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= w && box.y + box.height <= h).toBe(true);
+    await page.locator('.wnd').evaluate((w) => Promise.all(w.getAnimations({ subtree: true }).map((a) => a.finished)));
     await page.screenshot({ path: info.outputPath('add.png') });
   });
 }
