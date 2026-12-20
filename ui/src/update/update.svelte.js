@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
 // The updater's state, shared by the sidebar button and the panel. The check is real: the host asks GitHub
-// for the newest release (src/core/update_check.*) and answers updateInfo. The install is still PRETEND:
+// for the newest release (src/platform/update_check.*) and answers updateInfo. The install is still PRETEND:
 // a progress animation, nothing is downloaded or installed. updateTest=1 in the ini makes the host answer
 // "test", which shows a pretend update.
 //
