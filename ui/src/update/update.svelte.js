@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
-// The updater's state, shared by the sidebar button and the panel. This first version is the look and feel
-// only: "Check for updates" on the About page finds a PRETEND update, and Install plays a pretend
-// download and install. Nothing is downloaded or installed. The real check and install replace
-// check() and install() later; the parts that draw it stay.
+// The updater's state, shared by the sidebar button and the panel. The check is real: the host asks GitHub
+// for the newest release (src/core/update_check.*) and answers updateInfo. The install is still PRETEND:
+// a progress animation, nothing is downloaded or installed. updateTest=1 in the ini makes the host answer
+// "test", which shows a pretend update.
 //
-// phase: 'none' | 'available' | 'installing' | 'installed' | 'failed'
+// phase: 'none' | 'checking' | 'uptodate' | 'error' | 'available' | 'installing' | 'installed' | 'failed'
 // step while installing: 0 downloading, 1 checking the download, 2 installing. p: 0..1 over all three.
-import { windowControl } from '../bridge.js';
+import { windowControl, post, onMessage } from '../bridge.js';
 
 export const update = $state({ phase: 'none', open: false, version: '', sizeMb: 0, headline: '', notes: [], p: 0, step: 0 });
 
@@ -23,13 +23,42 @@ const PRETEND = {
   ],
 };
 
-let timer = 0;
-export function check() {
-  if (update.phase !== 'none' && update.phase !== 'failed') { update.open = true; return; }
-  Object.assign(update, PRETEND, { phase: 'available', open: true, p: 0, step: 0 });
+let timer = 0, wantOpen = false;
+// Ask the host. open: show the panel with the answer (Check on the About page, or Settings opened by
+// the startup check); otherwise only the sidebar button appears when there is an update.
+export function check(open = true) {
+  if (['available', 'installing', 'installed'].includes(update.phase)) { if (open) update.open = true; return; }
+  wantOpen = open;
+  update.phase = 'checking';
+  if (open) update.open = true;
+  post({ type: 'checkUpdate' });
+}
+// The host's answer. status: available | none | error | test.
+export function answer(m) {
+  if (m.status === 'test') Object.assign(update, PRETEND, { phase: 'available' });
+  else if (m.status === 'available') {
+    const notes = (m.notes || []).map((n) => ({ kind: n.kind, text: n.text }));
+    Object.assign(update, { phase: 'available', version: m.version, sizeMb: m.sizeMb || 0, notes,
+                            headline: notes.find((n) => n.kind === 'new')?.text || 'A new version of Wind' });
+  } else update.phase = m.status === 'none' ? 'uptodate' : 'error';
+  update.p = 0; update.step = 0;
+  if (wantOpen || update.phase === 'available') update.open = wantOpen || update.open;
+  // An up-to-date or failed answer only shows when asked for; a later quiet check hides it again.
+  if (!wantOpen && (update.phase === 'uptodate' || update.phase === 'error')) update.phase = 'none';
+}
+let listening = false;
+export function listen() {
+  if (listening) return () => {};
+  listening = true;
+  const off = onMessage((m) => {
+    if (m && m.type === 'updateInfo') answer(m);
+    else if (m && m.type === 'showUpdate') check(true);
+  });
+  return () => { off(); listening = false; };
 }
 export const show = () => { update.open = true; };
-export const hide = () => { update.open = false; };   // Cancel or Later: the button stays in the sidebar
+// Cancel or Later: the button stays in the sidebar. Closing an up-to-date or error answer clears it.
+export const hide = () => { update.open = false; if (['uptodate', 'error', 'checking'].includes(update.phase)) update.phase = 'none'; };
 
 // The pretend install: about four seconds through the three steps. Cancel works until Installing starts.
 export function install(ms = 4200) {

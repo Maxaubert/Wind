@@ -5,7 +5,7 @@
   // install with a progress bar, then Later and Restart. Wind never restarts by itself.
   // Icons: flame = new, bolt = faster, wrench = fixed (owner, 2026-12-20). Coloured SVG, no emojis.
   import { dialog } from '$shared/lib/dialog.js';
-  import { update, hide, install, cancelInstall, restart } from './update.svelte.js';
+  import { update, hide, install, cancelInstall, restart, check } from './update.svelte.js';
   const { version: from = '' } = $props();
 
   const count = (k) => update.notes.filter((n) => n.kind === k).length;
@@ -66,6 +66,21 @@
         <button type="button" class="chip" onclick={hide}>Later</button>
         <button type="button" class="chip primary" data-autofocus onclick={restart}>Restart</button>
       </div>
+    {:else if update.phase === 'checking'}
+      <h2 id="upd-t" class="plain">Checking for updates</h2>
+      <div class="bar busy" role="progressbar" aria-label="Checking"><i></i></div>
+      <div class="btns"><button type="button" class="chip" data-autofocus onclick={hide}>Cancel</button></div>
+    {:else if update.phase === 'uptodate'}
+      <h2 id="upd-t" class="plain">Wind is up to date</h2>
+      <p class="sub">{from} is the newest version.</p>
+      <div class="btns"><button type="button" class="chip primary" data-autofocus onclick={hide}>OK</button></div>
+    {:else if update.phase === 'error'}
+      <h2 id="upd-t" class="plain">Could not check for updates</h2>
+      <p class="sub">GitHub did not answer. Check the internet connection and try again.</p>
+      <div class="btns">
+        <button type="button" class="chip" onclick={hide}>Close</button>
+        <button type="button" class="chip primary" data-autofocus onclick={() => check(true)}>Try again</button>
+      </div>
     {:else}
       <h2 id="upd-t" class="plain">The update did not install</h2>
       <p class="sub">Wind {from} is still installed. Nothing was changed.</p>
@@ -107,6 +122,8 @@
   .meta { margin: 10px 0 0; font: 12px var(--s); color: var(--fg3); }
   .bar { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; margin: 16px 0 8px; }
   .bar i { display: block; height: 100%; background: var(--fill); border-radius: 4px; }
+  .bar.busy i { width: 35%; animation: slide 1.1s ease-in-out infinite alternate; }
+  @keyframes slide { from { transform: translateX(-10%); } to { transform: translateX(200%); } }
   .stat { display: flex; justify-content: space-between; color: var(--fg3); font: 12.5px var(--s); }
   .steps { list-style: none; margin: 14px 0 0; padding: 0; font: 13px var(--s); }
   .steps li { display: flex; gap: 10px; align-items: center; padding: 5px 0; color: var(--fg3); }

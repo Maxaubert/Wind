@@ -10,7 +10,7 @@ namespace wind {
 // (#313), trayPinned (#436) and uiHighResNoticeOff (#441). An Actions rule cannot set them.
 inline constexpr const char* kUiOnlyKeys[] = {
     "onboarded", "uiTheme", "uiPalette", "showAdvanced", "trayPerf", "traySliders", "traySliderOrder",
-    "trayToggles", "trayToggleOrder", "trayPinned", "uiHighResNoticeOff",
+    "trayToggles", "trayToggleOrder", "trayPinned", "uiHighResNoticeOff", "updateTest",
 };
 // Session-only screen colour (2026-11-21): back to the template default at every plain Wind start
 // (ResetSessionKeys). An Actions rule cannot set them.

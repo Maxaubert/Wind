@@ -104,11 +104,11 @@ if errorlevel 1 (echo [build] rc.exe failed for WindTray & exit /b 1)
 rem Own object dir (build\obj\tray) so the shared sources never overwrite Wind.exe's .obj files.
 cl /nologo /std:c++17 /EHsc /O2 /W4 /Zi /DUNICODE /D_UNICODE %WIND_INC% ^
    /Fo"%OBJ%\tray\\" /Fd"%OBJ%\tray\\" ^
-   src\tray_app\*.cpp src\tray\tray_items.cpp src\config\ini_keys.cpp src\config\config.cpp src\core\logging.cpp src\config\ini_edit.cpp ^
+   src\tray_app\*.cpp src\tray\tray_items.cpp src\config\ini_keys.cpp src\config\config.cpp src\core\logging.cpp src\config\ini_edit.cpp src\core\update_check.cpp ^
    "%OBJ%\tray\wind_tray.res" ^
    /Fe:"%BUILD%\WindTray.exe" ^
    /link user32.lib shell32.lib gdi32.lib Dwmapi.lib Dbghelp.lib shlwapi.lib ole32.lib version.lib ^
-   advapi32.lib ntdll.lib ^
+   advapi32.lib ntdll.lib winhttp.lib ^
    /MANIFEST:EMBED /MANIFESTUAC:NO /MANIFESTINPUT:Wind.manifest /SUBSYSTEM:WINDOWS ^
    /DEBUG /OPT:REF /OPT:ICF
 exit /b %errorlevel%
@@ -133,10 +133,10 @@ if errorlevel 1 (echo [build] rc.exe failed & exit /b 1)
 cl /nologo /std:c++17 /EHsc /O2 /W4 /DUNICODE /D_UNICODE ^
    /I third_party\webview2\include %WIND_INC% ^
    /Fo"%OBJ%\config\\" /Fd"%OBJ%\config\\" ^
-   src\config_ui\main.cpp src\config\ini_edit.cpp src\config\ini_keys.cpp src\config\config.cpp src\core\logging.cpp "%OBJ%\config\wind.res" ^
+   src\config_ui\main.cpp src\config\ini_edit.cpp src\config\ini_keys.cpp src\config\config.cpp src\core\logging.cpp src\core\update_check.cpp "%OBJ%\config\wind.res" ^
    /Fe:"%BUILD%\WindConfig.exe" ^
    /link third_party\webview2\x64\WebView2LoaderStatic.lib ^
-   user32.lib shell32.lib shlwapi.lib ole32.lib version.lib advapi32.lib ntdll.lib Dwmapi.lib /SUBSYSTEM:WINDOWS
+   user32.lib shell32.lib shlwapi.lib ole32.lib version.lib advapi32.lib ntdll.lib Dwmapi.lib winhttp.lib /SUBSYSTEM:WINDOWS
 if errorlevel 1 exit /b 1
 rem WindConfig.exe loads its page from <exe dir>\ui\dist, so mirror the UI into build\ui\dist, the
 rem install layout. ui\dist stays the copy the installer and tools\uiaccess_setup.ps1 ship.
@@ -154,7 +154,7 @@ if not exist "%OBJ%\test" mkdir "%OBJ%\test"
 cl /nologo /std:c++17 /EHsc /W4 /wd5285 /DWIND_TESTS /I third_party %WIND_INC% ^
    /Fo"%OBJ%\test\\" /Fd"%OBJ%\test\\" ^
    tests\*.cpp ^
-   src\transform\transform.cpp src\zoom\zoom_controller.cpp src\config\config.cpp src\config\ini_keys.cpp src\config\actions.cpp src\cursor\cursor_mapper.cpp src\cursor\lock_detector.cpp src\cursor\cursor_lock.cpp src\cursor\crosshair.cpp src\config\ini_edit.cpp src\core\logging.cpp src\tray\tray_items.cpp src\core\hitch_record.cpp src\render\render_params.cpp src\tray_app\tray_pin_logic.cpp ^
+   src\transform\transform.cpp src\zoom\zoom_controller.cpp src\config\config.cpp src\config\ini_keys.cpp src\config\actions.cpp src\cursor\cursor_mapper.cpp src\cursor\lock_detector.cpp src\cursor\cursor_lock.cpp src\cursor\crosshair.cpp src\config\ini_edit.cpp src\core\logging.cpp src\tray\tray_items.cpp src\core\hitch_record.cpp src\render\render_params.cpp src\tray_app\tray_pin_logic.cpp src\core\update_check.cpp ^
    /Fe:"%BUILD%\wind_tests.exe"
 if errorlevel 1 exit /b 1
 rem Runs from the repo root (the current directory): the tests find tests\fixtures from there.
@@ -167,7 +167,7 @@ for %%D in (core tray config) do if not exist "%OBJ%\check\%%D" mkdir "%OBJ%\che
 cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c %WIND_INC% /Fo"%OBJ%\check\core\\" %CORE_SRC%
 if errorlevel 1 exit /b 1
 rem WindTray.exe sources (issue #291); own object dir, its main.cpp would overwrite Wind's main.obj.
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c %WIND_INC% /Fo"%OBJ%\check\tray\\" src\tray_app\*.cpp
+cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c %WIND_INC% /Fo"%OBJ%\check\tray\\" src\tray_app\*.cpp src\core\update_check.cpp
 if errorlevel 1 exit /b 1
 rem WindConfig.exe's host (same flags as :config); own object dir for the same reason.
 cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c /I third_party\webview2\include %WIND_INC% ^

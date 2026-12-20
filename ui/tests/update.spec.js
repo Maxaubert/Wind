@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
-// The updater's look and feel against the mock bridge: Check in Preferences finds a pretend update, the
-// sidebar pill opens the What's new panel, Install plays the progress, and Restart asks the host to restart
-// Wind. Wind never restarts by itself.
+// The updater against the mock bridge: Check on the About page asks the host (checkUpdate) and shows its
+// answer (updateInfo): a real update, up to date, an error, or the pretend one (updateTest=1). The sidebar
+// pill opens the What's new panel, Install plays the progress, and Restart asks the host to restart Wind.
+// Wind never restarts by itself. Settings opened by the startup check (--update) shows the panel at once.
 import { test, expect } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
@@ -17,15 +18,21 @@ test.beforeEach(async ({ page }) => {
         window.__msgs.push(msg);
         if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live } });
         else if (msg.type === 'setConfig') window.__live[msg.key] = msg.value;
+        else if (msg.type === 'checkUpdate') setTimeout(() => send({ type: 'updateInfo', current: '0.34.0', ...(window.__upd || { status: 'test' }) }), 30);
       },
     } };
+    window.__hostSend = send;
   });
-  await page.goto('/');
 });
+const go = async (page, init) => {
+  if (init) await page.addInitScript((i) => { window.__windInit = i; }, init);
+  await page.goto('/');
+};
+test.beforeEach(async ({ page }, info) => { if (!info.title.startsWith('opened by')) await go(page); });
 
 const pill = (page) => page.locator('.side .upd');
 const findUpdate = async (page) => {
-  await page.locator('.side .it[data-g="prefs"]').click();
+  await page.locator('.side .it[data-g="about"]').click();
   await page.locator('[data-key="__checkUpdate"]').getByRole('button').click();
 };
 
@@ -79,4 +86,39 @@ test('Cancel stops the download; the panel cannot be closed by Escape while inst
 test('search finds Check for updates', async ({ page }) => {
   await page.getByRole('searchbox', { name: 'Search settings' }).fill('update');
   await expect(page.locator('[data-key="__checkUpdate"]')).toBeVisible();
+});
+
+test('a real update: the version, size and notes come from the host', async ({ page }) => {
+  await page.evaluate(() => { window.__upd = { status: 'available', version: '0.36.1', sizeMb: 13.9,
+    notes: [{ kind: 'fixed', text: 'A fix.' }, { kind: 'new', text: 'A thing.' }, { kind: 'faster', text: 'Quicker.' }] }; });
+  await findUpdate(page);
+  const dlg = page.getByRole('dialog', { name: 'Wind 0.36.1' });
+  await expect(dlg.locator('.sub').first()).toHaveText('A thing.');     // the headline is the first new item
+  await expect(dlg.locator('.tag')).toHaveText(['1 new', '1 faster', '1 fixed']);
+  await expect(dlg.locator('.meta')).toContainText('13.9 MB');
+});
+
+test('up to date and no answer: said in the panel, no sidebar button', async ({ page }) => {
+  await page.evaluate(() => { window.__upd = { status: 'none' }; });
+  await findUpdate(page);
+  await expect(page.getByRole('dialog', { name: 'Wind is up to date' })).toBeVisible();
+  await page.getByRole('button', { name: 'OK' }).click();
+  await expect(pill(page)).toHaveCount(0);
+  await page.evaluate(() => { window.__upd = { status: 'error' }; });
+  await page.locator('[data-key="__checkUpdate"]').getByRole('button').click();
+  await expect(page.getByRole('dialog', { name: 'Could not check for updates' })).toBeVisible();
+  await page.evaluate(() => { window.__upd = { status: 'test' }; });
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByRole('dialog', { name: 'Wind 0.35.0' })).toBeVisible();
+});
+
+test('opened by the startup check: the panel shows at once', async ({ page }) => {
+  await go(page, { values: { maxLevel: '12' }, openUpdate: true });
+  await expect(page.getByRole('dialog', { name: 'Wind 0.35.0' })).toBeVisible();
+});
+
+test('opened again from the tray: a second start while Settings is open shows the panel too', async ({ page }) => {
+  await expect(pill(page)).toHaveCount(0);
+  await page.evaluate(() => window.__hostSend({ type: 'showUpdate' }));
+  await expect(page.getByRole('dialog', { name: 'Wind 0.35.0' })).toBeVisible();
 });

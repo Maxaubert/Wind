@@ -17,7 +17,7 @@
   import Sidebar from '$shared/shell/Sidebar.svelte';
   import UpdateButton from './update/UpdateButton.svelte';
   import UpdatePanel from './update/UpdatePanel.svelte';
-  import { update, check as checkUpdate } from './update/update.svelte.js';
+  import { update, check as checkUpdate, listen as listenUpdate } from './update/update.svelte.js';
   import ScrollChip from '$shared/shell/ScrollChip.svelte';
   import Banner from '$shared/shell/Banner.svelte';
   import Card from '$shared/shell/Card.svelte';
@@ -66,6 +66,8 @@
       dropped = found;
     }
     values = v;
+    // Opened by the startup check (WindTray, --update): show the update panel at once.
+    if (s.openUpdate && !loaded) checkUpdate(true);
     // The host reports the engine Wind really runs; the ini only says what it will run next start.
     if (!runningModel) runningModel = s.runningModel || String(v.model);
     loaded = true;
@@ -119,6 +121,7 @@
   let writeError = $state('');
   onMount(() => {
     const offs = [
+      listenUpdate(),
       onMessage((m) => { if (m && m.type === 'configWriteFailed') { writeError = m.key || 'a setting'; refresh(); } }),
       // Maximized: no window outline (the host reports the state on every resize).
       onMessage((m) => { if (m && m.type === 'windowState') { maximized = !!m.maximized; document.documentElement.toggleAttribute('data-maximized', maximized); } }),
@@ -324,7 +327,11 @@
   .tail { height: 48px; padding: 0; }
   /* About: its one card sits centred in the space under the banner, not right up against it (as on the Mac, #531). */
   .main[data-page="about"] .page { min-height: calc(100% - 48px); display: flex; flex-direction: column; }
-  .main[data-page="about"] .page > :global(.card) { margin-block: auto; }
+  /* The About card and the Updates card under it, centred together as one group. */
+  .main[data-page="about"] .page > :global(.card) { margin-block: 0; }
+  .main[data-page="about"] .page > :global(.card:nth-child(1 of .card)) { margin-top: auto; }
+  .main[data-page="about"] .page > :global(.card:nth-last-child(1 of .card)) { margin-bottom: auto; }
+  .main[data-page="about"] .page > :global(.card + .card) { margin-top: 14px; }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
              clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 </style>

@@ -11,7 +11,7 @@
   const icon = $derived(update.phase === 'installed' ? 'M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5' : 'M8 13V3M3.5 7.5L8 3l4.5 4.5');
 </script>
 
-{#if update.phase !== 'none'}
+{#if ['available', 'installing', 'installed', 'failed'].includes(update.phase)}
   <button type="button" class="upd" class:busy={update.phase === 'installing'} style:--p={update.p} onclick={show}
           aria-haspopup="dialog">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d={icon} /></svg>{text}
