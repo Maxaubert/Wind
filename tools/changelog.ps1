@@ -45,7 +45,8 @@ if ($Notes) {
     $v = Read-Version $Notes (Get-Content (Join-Path $root $a.versionFile) -Raw)
     $log = Join-Path $root $a.log
     $s = (Test-Path $log) ? (Get-Section (Get-Content $log -Raw) $v) : ''
-    if (-not $s) { Write-Host "$($a.log) has no section '## $v'. Nothing is released without one."; exit 1 }
+    # stderr: the release workflows capture stdout (new=$(...)), so a reason on stdout would vanish.
+    if (-not $s) { [Console]::Error.WriteLine("$($a.log) has no section '## $v'. Nothing is released without one."); exit 1 }
     Write-Output $s
     exit 0
 }
