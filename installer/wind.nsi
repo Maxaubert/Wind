@@ -255,8 +255,8 @@ Section "Uninstall"
   ; the one unrecoverable installer bug, so only the files we wrote are named.
   RMDir "$INSTDIR"
 
-  ; The app's settings, profiles and logs. Default is to keep them, so reinstalling does
-  ; not silently discard someone's keybinds and profiles. SetShellVarContext current here
+  ; The app's settings and logs. Default is to keep them, so reinstalling does
+  ; not silently discard someone's keybinds. SetShellVarContext current here
   ; on purpose: this is the running user's data, not the machine's. /SD IDNO is what makes
   ; a silent uninstall keep the data rather than hang waiting on a prompt nobody can see.
   ; WHOSE data: the SIGNED-IN user's, which is not necessarily the elevated token's (issue
@@ -275,7 +275,7 @@ Section "Uninstall"
   ${If} $R9 != ""
   ${AndIf} ${FileExists} "$R9\Wind\*.*"
     MessageBox MB_YESNO|MB_ICONQUESTION \
-      "Remove Wind's settings, profiles and logs as well?$\n$\n$R9\Wind" \
+      "Remove Wind's settings and logs as well?$\n$\n$R9\Wind" \
       /SD IDNO IDNO keepData
     RMDir /r "$R9\Wind"
     keepData:

@@ -18,8 +18,8 @@ namespace wind { namespace Flyout {
 // initialised. Safe to call twice.
 bool DrawInit();
 
-// Width in DIPs of the profile name in the bottom row (the layout needs it for the button).
-int MeasureProfileText(const std::wstring& name);
+// Width in DIPs of a list entry (sizes the list popup).
+int MeasureListText(const std::wstring& name);
 
 // A render target for the live window: BindDC it to a 32-bit premultiplied DIB each frame.
 // The caller owns (Release) the result. dpi = the monitor's effective DPI.
@@ -34,7 +34,7 @@ public:
     // Call between BeginDraw and EndDraw. Paints the whole flyout from the origin in DIPs onto an
     // opaque target; ApplyShapeAlpha then cuts the rounded corners out of the pixels.
     void Draw(const View& v, const Geometry& g);
-    // The profile list popup (its own window, its own painter): same tokens, same clipping.
+    // The list popup (its own window, its own painter): same tokens, same clipping.
     void DrawList(const ListView& v, const ListGeometry& g);
 private:
     struct Impl;
@@ -48,8 +48,8 @@ void ApplyShapeAlpha(unsigned char* bgra, int w, int h, int strideBytes, int dpi
                     int radiusDip = kRadius);
 
 // Renders the flyout to a PNG at `dpi` (96 = 1x). False on any failure.
-bool RenderToPng(const View& v, int profileTextW, int dpi, const wchar_t* path);
-// The same for the list popup (profiles, or the engine list with its caption).
+bool RenderToPng(const View& v, int dpi, const wchar_t* path);
+// The same for the list popup (the engine list).
 bool RenderListToPng(const ListView& v, const ListGeometry& g, int dpi, const wchar_t* path);
 
 }}  // namespace wind::Flyout

@@ -42,7 +42,7 @@ flowchart TD
 3. **Input resolution.** Zoom is held when a mouse bind OR a keyboard bind is held. While the
    keyboard hook is active it is the authority for bound-key state (`g_input.keyPressed`), because
    a swallowed key never shows in `GetAsyncKeyState`. Without the hook (install failure,
-   `WIND_NOHOOK`, a `noSwallowApps` suspension) the tick polls. The hook watchdog and the
+   `WIND_NOHOOK`, an `appShareKeys` suspension) the tick polls. The hook watchdog and the
    suspension rules are in [06](06-input.md).
 4. **Zoom.** The tick pushes the zoom profile into `ZoomController` (no level reset), sets the
    direction and calls `tick(dt)`. While the launch quiesce holds transform writes for a loading
@@ -57,7 +57,7 @@ flowchart TD
 7. **Foreground facts and the pan wall.** `GetForegroundWindow`, `ForegroundCoversMonitor` and the
    borderless check are read once into locals (`fgTick`, `fsCover`, `fgBorderless`) for the engine
    pick, the instant switch and the pacing levers. Earlier phases of the same tick read the
-   foreground on their own (the `noSwallowApps` hook suspension, the `lockApps` match, the
+   foreground on their own (the Actions rules, the
    activation pick, Inspect's entry), so those reads can differ from `fgTick` if the foreground
    changes mid-tick. The locals feed the MPO pan wall
    (`setMaxSourceLeft`/`setMaxSourceTop`, see [05](05-transform-engine.md)), the churny backstop,
@@ -103,7 +103,8 @@ else lives in `TickState`. Add new per-tick work to the phase it belongs to, not
 |---|---|
 | Timing, idle colour filter, zoom timeline step | `BeginTick` |
 | Config hot-reload (apply: `ApplyReloadedConfig`) | `PollConfigReload` |
-| Launch-cover watch, `noSwallowApps`, keyboard-hook watchdog | `WatchForegroundAndKbHook` |
+| Actions rules: the program in front, its own settings | `ApplyActions` ([08](08-config.md#actions-settings-per-program)) |
+| Launch-cover watch, `appShareKeys`, keyboard-hook watchdog | `WatchForegroundAndKbHook` |
 | Held binds, zoom step, recenter and Inspect edges, quick zoom | `ResolveInputAndZoom` (bind state: `BindComboHeld`) |
 | Raw motion, zoomed / Inspect / active, pan arm | `ResolveTickModes` |
 | Active tick (zoomed or Inspect) | `RunActiveTick`, which calls the rows below |
@@ -135,12 +136,12 @@ There is no settings IPC. `WindConfig.exe` writes `magnifier.ini` and the core n
 - Only a changed mtime (`ConfigMTime`) proceeds to a reload.
 - The read is `ReadTextFileOk` with a 20 ms retry budget, which can sleep on the tick thread.
 - An unreadable ini (another process mid-replace) keeps the running settings: the mtime is not
-  taken and `t.configRetry` re-checks on the next poll. See [08](08-config-profiles.md).
+  taken and `t.configRetry` re-checks on the next poll. See [08](08-config.md).
 
 **UI-only writes never reload.** A reload rebuilds `ZoomController` and `CursorMapper`, which is
 wasted work and risks a visible hitch mid-zoom (the live level and mapper centre are carried over
 since #234, so the view no longer collapses to 1x). `StripUiOnlyKeys` (`src/config/config.cpp`) drops
-the `kUiOnlyKeys` list (`src/config/profiles.h`): `uiTheme`, `uiPalette`,
+the `kUiOnlyKeys` list (`src/config/ini_keys.h`): `uiTheme`, `uiPalette`,
 `showAdvanced`, `onboarded`, `trayPinned`, `uiHighResNoticeOff` and the five tray layout keys
 (`trayPerf`, `traySliders`, `traySliderOrder`, `trayToggles`, `trayToggleOrder`), and the result is compared with the fingerprint of the last applied
 config (`t.lastCoreIni`). An identical fingerprint skips the reload. The fingerprint is seeded at startup;
@@ -151,7 +152,7 @@ re-registers the hotkeys, invalidates the foreground cache, and rebuilds `ZoomCo
 zoom level is kept and clamped into the new `maxLevel`, #234) and `CursorMapper` (centre kept).
 `model` applies live: both engines are built, so the next pick follows it (Wind relaunches only
 when one engine failed to init). The restart-only keys need a restart, see
-[08](08-config-profiles.md#hot-reload-and-the-ui-only-fingerprint).
+[08](08-config.md#hot-reload-and-the-ui-only-fingerprint).
 
 ## Pan delta: three regimes
 
@@ -164,7 +165,7 @@ when one engine failed to init). The restart-only keys need a restart, see
 - **Free** reads the cursor's own movement since Wind last placed it, so Windows' pointer
   acceleration is already applied.
 - **Locked** applies when `LockDetector` says a game owns the pointer, see [07](07-cursor.md). A
-  forced lock (`lockApps`, the `warpLock` zoom-in seed) goes through the detector
+  forced lock (`appMouseLocked`, the `warpLock` zoom-in seed) goes through the detector
   (`seedLock()`). Free ticks teach `GainLearner` the OS's real input-to-output pointer ratio per
   speed, and the locked pan replays it, so a locked game pans at desktop-cursor speed.
 - **Tracking** overrides the result afterwards: caret, focus or mouse-edge mode can detach the view

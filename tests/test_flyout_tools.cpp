@@ -51,7 +51,7 @@ TEST_CASE("engine: only a different pick changes anything (and so restarts Wind)
 static View ViewWith(const char* toggles, const IniValues& extra = {}) {
     IniValues v = extra;
     v["trayToggles"] = toggles;
-    return BuildView(v, ParseTrayLayout(v), TrayStatus(), nullptr, 0, L"Default");
+    return BuildView(v, ParseTrayLayout(v), TrayStatus(), nullptr, 0);
 }
 
 TEST_CASE("view: the engine item is the dropdown, not a toggle segment, and shows the main engine") {
@@ -110,7 +110,7 @@ static const int kContentL = kBorder + kPadX, kContentR = kWidth - kBorder - kPa
 
 TEST_CASE("segments: 3, 2 and 1 toggles stretch to fill the content width exactly") {
     for (int n : { 1, 2, 3 }) {
-        const Geometry g = ComputeGeometry(false, 0, n, 40);
+        const Geometry g = ComputeGeometry(false, 0, n);
         REQUIRE((int)g.seg.size() == n);
         CHECK(g.seg.front().l == kContentL);
         CHECK(g.seg.back().r == kContentR);
@@ -125,15 +125,15 @@ TEST_CASE("segments: 3, 2 and 1 toggles stretch to fill the content width exactl
 }
 
 TEST_CASE("segments: widths differ by at most one pixel (258 - separators split evenly)") {
-    const Geometry g3 = ComputeGeometry(false, 0, 3, 40);
+    const Geometry g3 = ComputeGeometry(false, 0, 3);
     CHECK(g3.seg[0].w() + g3.seg[1].w() + g3.seg[2].w() + 2 == 258);
     CHECK(g3.seg[0].w() == 86);
     CHECK(g3.seg[1].w() == 85);
     CHECK(g3.seg[2].w() == 85);
-    const Geometry g2 = ComputeGeometry(false, 0, 2, 40);
+    const Geometry g2 = ComputeGeometry(false, 0, 2);
     CHECK(g2.seg[0].w() == 129);
     CHECK(g2.seg[1].w() == 128);
-    const Geometry g1 = ComputeGeometry(false, 0, 1, 40);
+    const Geometry g1 = ComputeGeometry(false, 0, 1);
     CHECK(g1.seg[0].w() == 258);
 }
 
@@ -149,18 +149,18 @@ TEST_CASE("segments: LayoutSegments handles any count and an empty request") {
 }
 
 TEST_CASE("segments: no toggles means no group and no height for it") {
-    const Geometry none = ComputeGeometry(false, 2, 0, 40);
+    const Geometry none = ComputeGeometry(false, 2, 0);
     CHECK(none.seg.empty());
     CHECK(none.segBar.w() == 0);
     CHECK(none.engine.w() == 0);
-    const Geometry one = ComputeGeometry(false, 2, 1, 40);
+    const Geometry one = ComputeGeometry(false, 2, 1);
     CHECK(one.height - none.height == kCtlTop + kSegH + (kQsPadBottom - kQsPadY));
 }
 
 // ---------------------------------------------------------------- engine dropdown geometry
 
 TEST_CASE("dropdown: full content width, 32 px, 8 px below the group") {
-    const Geometry g = ComputeGeometry(false, 2, 3, true, 40);
+    const Geometry g = ComputeGeometry(false, 2, 3, true);
     REQUIRE(g.engine.w() > 0);
     CHECK(g.engine.l == kContentL);
     CHECK(g.engine.r == kContentR);
@@ -170,7 +170,7 @@ TEST_CASE("dropdown: full content width, 32 px, 8 px below the group") {
 }
 
 TEST_CASE("dropdown: with no toggles it sits where the group would, with no stray gap") {
-    const Geometry g = ComputeGeometry(false, 2, 0, true, 40);
+    const Geometry g = ComputeGeometry(false, 2, 0, true);
     CHECK(g.seg.empty());
     CHECK(g.engine.t == g.sliderRow.back().b + kCtlTop);
     CHECK(g.engine.l == kContentL);
@@ -178,8 +178,8 @@ TEST_CASE("dropdown: with no toggles it sits where the group would, with no stra
 }
 
 TEST_CASE("dropdown: with the engine item off the row is not there and the window is shorter by one row") {
-    const Geometry with = ComputeGeometry(true, 2, 3, true, 40);
-    const Geometry without = ComputeGeometry(true, 2, 3, false, 40);
+    const Geometry with = ComputeGeometry(true, 2, 3, true);
+    const Geometry without = ComputeGeometry(true, 2, 3, false);
     CHECK(without.engine.w() == 0);
     CHECK(with.height - without.height == kCtlGap + kSegH);
     CHECK(without.height == 288);
@@ -187,14 +187,14 @@ TEST_CASE("dropdown: with the engine item off the row is not there and the windo
 }
 
 TEST_CASE("dropdown: neither toggles nor engine leaves only sliders and the bottom row") {
-    const Geometry g = ComputeGeometry(true, 2, 0, false, 40);
+    const Geometry g = ComputeGeometry(true, 2, 0, false);
     CHECK(g.seg.empty());
     CHECK(g.engine.w() == 0);
     CHECK(g.qs.h() == kQsPadY + 2 * kRowH + kQsPadY);
 }
 
 TEST_CASE("layout: the control area never overlaps a slider row or the bottom bar") {
-    const Geometry g = ComputeGeometry(true, 2, 3, true, 40);
+    const Geometry g = ComputeGeometry(true, 2, 3, true);
     CHECK(g.seg[0].t >= g.sliderRow.back().b + kCtlTop);
     CHECK(g.engine.b + kQsPadBottom == g.qs.b);
     CHECK(g.qs.b + 1 == g.bar.t);                 // one rule between them
@@ -202,16 +202,16 @@ TEST_CASE("layout: the control area never overlaps a slider row or the bottom ba
 
 TEST_CASE("view: the geometry follows the view (toggles, engine) with no zoom readout row") {
     const View v = ViewWith("trackCaret,trackFocus,engine");
-    const Geometry g = ComputeGeometry(v, 40);
+    const Geometry g = ComputeGeometry(v);
     CHECK(g.seg.size() == 2);
     CHECK(g.engine.w() > 0);
-    CHECK(g.height == ComputeGeometry(v.perf, (int)v.sliders.size(), 2, true, 40).height);
+    CHECK(g.height == ComputeGeometry(v.perf, (int)v.sliders.size(), 2, true).height);
 }
 
 // ---------------------------------------------------------------- hit testing
 
 TEST_CASE("hit test: every pixel of a segment hits it, the separator and the margins hit nothing") {
-    const Geometry g = ComputeGeometry(false, 0, 3, true, 40);
+    const Geometry g = ComputeGeometry(false, 0, 3, true);
     const int my = g.seg[0].t + 16;
     for (size_t i = 0; i < g.seg.size(); ++i) {
         CHECK(HitTest(g, g.seg[i].l, my) == Hit{ HitKind::Toggle, (int)i });
@@ -227,7 +227,7 @@ TEST_CASE("hit test: every pixel of a segment hits it, the separator and the mar
 }
 
 TEST_CASE("hit test: the whole dropdown is one hit, the 8 px gap above it is none") {
-    const Geometry g = ComputeGeometry(false, 0, 3, true, 40);
+    const Geometry g = ComputeGeometry(false, 0, 3, true);
     const IRect& e = g.engine;
     const int my = (e.t + e.b) / 2;
     CHECK(HitTest(g, e.l, my) == Hit{ HitKind::Engine, 0 });           // the icon end
@@ -241,8 +241,8 @@ TEST_CASE("hit test: the whole dropdown is one hit, the 8 px gap above it is non
 }
 
 TEST_CASE("hit test: no dropdown, no hit where it would be") {
-    const Geometry with = ComputeGeometry(false, 0, 3, true, 40);
-    const Geometry without = ComputeGeometry(false, 0, 3, false, 40);
+    const Geometry with = ComputeGeometry(false, 0, 3, true);
+    const Geometry without = ComputeGeometry(false, 0, 3, false);
     const int x = (with.engine.l + with.engine.r) / 2, y = (with.engine.t + with.engine.b) / 2;
     CHECK(HitTest(with, x, y).kind == HitKind::Engine);
     CHECK(HitTest(without, x, y).kind != HitKind::Engine);
@@ -251,7 +251,7 @@ TEST_CASE("hit test: no dropdown, no hit where it would be") {
 // ---------------------------------------------------------------- engine list aligned to the trigger
 
 TEST_CASE("engine list: as wide as the dropdown and left-aligned with it") {
-    const Geometry g = ComputeGeometry(false, 0, 3, true, 40);
+    const Geometry g = ComputeGeometry(false, 0, 3, true);
     const ListGeometry lg = ComputeList(kEngineCount, 50, 0, g.engine.w());
     CHECK(lg.width == g.engine.w());
     CHECK(lg.width == 258);
@@ -274,7 +274,7 @@ TEST_CASE("engine list: flips above the dropdown when there is no room below, st
     CHECK(p.y == anchor.t - 4 - 150);
 }
 
-TEST_CASE("engine list: an unpinned list still sizes to its text (the profile list)") {
+TEST_CASE("engine list: an unpinned list still sizes to its text") {
     CHECK(ComputeList(2, 40).width == kListMinW);
     CHECK(ComputeList(2, 40, 0, 0).width == kListMinW);
 }
@@ -282,25 +282,25 @@ TEST_CASE("engine list: an unpinned list still sizes to its text (the profile li
 // ---------------------------------------------------------------- keyboard
 
 TEST_CASE("keyboard: focus order puts the dropdown after the segments and before the bottom row") {
-    const Geometry g = ComputeGeometry(true, 2, 3, true, 40);
-    CHECK(FocusCount(g) == 2 + 3 + 1 + 3);
+    const Geometry g = ComputeGeometry(true, 2, 3, true);
+    CHECK(FocusCount(g) == 2 + 3 + 1 + 2);
     CHECK(FocusHit(g, 4) == Hit{ HitKind::Toggle, 2 });
     CHECK(FocusHit(g, 5) == Hit{ HitKind::Engine, 0 });
-    CHECK(FocusHit(g, 6) == Hit{ HitKind::Profile, 0 });
+    CHECK(FocusHit(g, 6) == Hit{ HitKind::Settings, 0 });
     for (int i = 0; i < FocusCount(g); ++i) CHECK(FocusIndex(g, FocusHit(g, i)) == i);
-    const Geometry none = ComputeGeometry(true, 2, 3, false, 40);
+    const Geometry none = ComputeGeometry(true, 2, 3, false);
     CHECK(FocusIndex(none, Hit{ HitKind::Engine, 0 }) == -1);
-    CHECK(FocusCount(none) == 2 + 3 + 3);
+    CHECK(FocusCount(none) == 2 + 3 + 2);
 }
 
 TEST_CASE("keyboard: every focus rect of the control area lies inside its drawn rectangle") {
-    const Geometry g = ComputeGeometry(true, 2, 3, true, 40);
+    const Geometry g = ComputeGeometry(true, 2, 3, true);
     CHECK(FocusRect(g, Hit{ HitKind::Toggle, 1 }).l == g.seg[1].l);
     CHECK(FocusRect(g, Hit{ HitKind::Engine, 0 }).r == g.engine.r);
 }
 
 TEST_CASE("keyboard: Left and Right walk the segments and stop at the ends") {
-    const Geometry g = ComputeGeometry(false, 0, 3, true, 40);
+    const Geometry g = ComputeGeometry(false, 0, 3, true);
     CHECK(SegNeighbor(g, 0, +1) == 1);
     CHECK(SegNeighbor(g, 1, +1) == 2);
     CHECK(SegNeighbor(g, 2, +1) == 2);
@@ -309,30 +309,30 @@ TEST_CASE("keyboard: Left and Right walk the segments and stop at the ends") {
 }
 
 TEST_CASE("keyboard: Down goes group, dropdown, bottom row; Up goes back, then to the last slider") {
-    const Geometry g = ComputeGeometry(true, 2, 3, true, 40);
+    const Geometry g = ComputeGeometry(true, 2, 3, true);
     CHECK(VerticalNeighbor(g, Hit{ HitKind::Toggle, 1 }, +1) == Hit{ HitKind::Engine, 0 });
     const Hit down = VerticalNeighbor(g, Hit{ HitKind::Engine, 0 }, +1);       // the bottom button nearest its centre
-    CHECK((down.kind == HitKind::Profile || down.kind == HitKind::Settings || down.kind == HitKind::Quit));
-    CHECK(VerticalNeighbor(g, Hit{ HitKind::Profile, 0 }, +1) == Hit{ HitKind::Profile, 0 });   // bottom: stays
-    CHECK(VerticalNeighbor(g, Hit{ HitKind::Profile, 0 }, -1) == Hit{ HitKind::Engine, 0 });
+    CHECK((down.kind == HitKind::Settings || down.kind == HitKind::Quit));
+    CHECK(VerticalNeighbor(g, Hit{ HitKind::Settings, 0 }, +1) == Hit{ HitKind::Settings, 0 });   // bottom: stays
+    CHECK(VerticalNeighbor(g, Hit{ HitKind::Settings, 0 }, -1) == Hit{ HitKind::Engine, 0 });
     CHECK(VerticalNeighbor(g, Hit{ HitKind::Quit, 0 }, -1) == Hit{ HitKind::Engine, 0 });
     CHECK(VerticalNeighbor(g, Hit{ HitKind::Engine, 0 }, -1).kind == HitKind::Toggle);
     CHECK(VerticalNeighbor(g, Hit{ HitKind::Toggle, 0 }, -1) == Hit{ HitKind::Slider, 1 });
 }
 
 TEST_CASE("keyboard: Up from the dropdown lands on the segment nearest to it (the middle one)") {
-    const Geometry g = ComputeGeometry(false, 0, 3, true, 40);
+    const Geometry g = ComputeGeometry(false, 0, 3, true);
     CHECK(VerticalNeighbor(g, Hit{ HitKind::Engine, 0 }, -1) == Hit{ HitKind::Toggle, 1 });
 }
 
 TEST_CASE("keyboard: rows that are not there are skipped") {
-    const Geometry noEng = ComputeGeometry(true, 2, 3, false, 40);       // group, bottom
-    CHECK(VerticalNeighbor(noEng, Hit{ HitKind::Toggle, 0 }, +1).kind == HitKind::Profile);
+    const Geometry noEng = ComputeGeometry(true, 2, 3, false);       // group, bottom
+    CHECK(VerticalNeighbor(noEng, Hit{ HitKind::Toggle, 0 }, +1).kind == HitKind::Settings);
     CHECK(VerticalNeighbor(noEng, Hit{ HitKind::Settings, 0 }, -1).kind == HitKind::Toggle);
-    const Geometry noGroup = ComputeGeometry(true, 2, 0, true, 40);       // dropdown, bottom
+    const Geometry noGroup = ComputeGeometry(true, 2, 0, true);       // dropdown, bottom
     CHECK(VerticalNeighbor(noGroup, Hit{ HitKind::Engine, 0 }, -1) == Hit{ HitKind::Slider, 1 });
     CHECK(VerticalNeighbor(noGroup, Hit{ HitKind::Quit, 0 }, -1) == Hit{ HitKind::Engine, 0 });
-    const Geometry onlyBar = ComputeGeometry(false, 0, 0, false, 40);     // bottom only
-    CHECK(VerticalNeighbor(onlyBar, Hit{ HitKind::Profile, 0 }, -1) == Hit{ HitKind::Profile, 0 });
-    CHECK(VerticalNeighbor(onlyBar, Hit{ HitKind::Profile, 0 }, +1) == Hit{ HitKind::Profile, 0 });
+    const Geometry onlyBar = ComputeGeometry(false, 0, 0, false);     // bottom only
+    CHECK(VerticalNeighbor(onlyBar, Hit{ HitKind::Settings, 0 }, -1) == Hit{ HitKind::Settings, 0 });
+    CHECK(VerticalNeighbor(onlyBar, Hit{ HitKind::Settings, 0 }, +1) == Hit{ HitKind::Settings, 0 });
 }

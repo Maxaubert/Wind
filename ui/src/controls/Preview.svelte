@@ -17,7 +17,7 @@
   const group = groups.find((g) => g.id === q.get('group')) || groups[0];
   const calls = (window.__calls = []);
 
-  let values = $state({ model: q.get('model') || 'transform', zoomInVk: '33', zoomInButton: '2', noSwallowApps: 'netflix.exe' });
+  let values = $state({ model: q.get('model') || 'transform', zoomInVk: '33', zoomInButton: '2' });
   for (const r of groups.flatMap(groupRows)) {
     if (!r.key.startsWith('__') && !(r.key in values)) values[r.key] = r.def ?? '';
     for (const k of bindKeys(r)) if (!(k in values)) values[k] = '0';
@@ -28,10 +28,6 @@
     runningModel: 'transform', version: '0.22.5',
     onRestart: () => calls.push('restart'), onAction: (a) => calls.push(['action', a]),
     onRepo: () => calls.push('repo'),
-    pick: async () => 'RDR2.exe',
-    profiles: { names: ['Default', 'Gaming'], active: 'Gaming',
-      onSwitch: (n) => calls.push(['switch', n]), onNew: () => calls.push('new'),
-      onDelete: (n) => calls.push(['delete', n]) },
   };
 </script>
 

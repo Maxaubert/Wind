@@ -140,7 +140,7 @@ public:
     // LL hook cannot block raw input, which is what games read), so the hook buys nothing there
     // while costing the game its pacing. Idempotent: only posts to the hook thread on a change.
     void setKeyboardHookWanted(bool want);
-    // False while the foreground app is on noSwallowApps (or a game suspended the keyboard hook):
+    // False while the program in front has Share zoom keys on (appShareKeys; or a game suspended the keyboard hook):
     // click and wheel binds then pass through to it too, like the keys ("the app also receives it").
     bool keyboardHookWanted() const { return kbHookWanted_.load(std::memory_order_relaxed); }
     // True when the LL mouse hook is installed (the normal build). When true the hook is the SOLE

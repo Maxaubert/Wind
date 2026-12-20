@@ -11,7 +11,7 @@
 #include "tray_ipc.h"
 #include "config.h"
 #include "config_path.h"
-#include "profiles_io.h"
+#include "ini_io.h"
 #include "tray_pin.h"
 #include <shellapi.h>
 #include <cwchar>

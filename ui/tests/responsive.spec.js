@@ -14,8 +14,7 @@ const boot = (extra = {}) => async (page) => {
     window.chrome = { webview: {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
-        if (msg.type === 'getConfig') listeners.forEach((fn) => fn({ data: { type: 'config', values: { ...live }, saved: { ...live },
-          profiles: { names: ['Default', 'Gaming'], active: 'Default' } } }));
+        if (msg.type === 'getConfig') listeners.forEach((fn) => fn({ data: { type: 'config', values: { ...live } } }));
       },
     } };
   }, extra);
@@ -45,7 +44,7 @@ for (const [w, h] of SIZES) {
     await page.setViewportSize({ width: w, height: h });
     await page.goto('/');
     await expect(page.locator('h1')).toHaveText('Hotkeys');
-    for (const g of ['hotkeys', 'zoom', 'view', 'prefs', 'tray', 'about']) {
+    for (const g of ['hotkeys', 'zoom', 'view', 'prefs', 'actions', 'tray', 'about']) {
       await page.locator('.side .it[data-g="' + g + '"]').click();
       await page.waitForTimeout(150);
       expect(await problems(page), g).toEqual([]);
@@ -93,7 +92,7 @@ for (const [w, h] of [[820, 560], [900, 600]]) {
     await boot()(page);
     await page.setViewportSize({ width: w, height: h });
     await page.goto('/');
-    for (const g of ['hotkeys', 'zoom', 'view', 'prefs', 'tray', 'about']) {
+    for (const g of ['hotkeys', 'zoom', 'view', 'prefs', 'actions', 'tray', 'about']) {
       await page.locator('.side .it[data-g="' + g + '"]').click();
       await page.waitForTimeout(150);
       const wrapped = await page.evaluate(() => [...document.querySelectorAll('.desc, .bdesc, .thint')].filter((el) => {

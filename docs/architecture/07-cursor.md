@@ -245,7 +245,7 @@ mickeys. `LockDetector` (`src/cursor/lock_detector.*`, pure) decides, with hyste
 | Warp anchor | Jumps of 100 px or more landing within 6 px of one anchor, repeatedly; a recent landing blocks unlocking | `warpLock=1` |
 | Confinement box | 400+ mickeys in ~170 ms while every cursor position stays in a 30 px box | `warpLock=1` |
 | Hidden-cursor seed | Zoom-in over a covering foreground whose app already hid the cursor calls `seedLock()` | `warpLock=1` |
-| `lockApps` | Listed exes run locked outright while foreground | Always |
+| `appMouseLocked` | Mouse-locked game in a program's Actions rule: locked outright while it is in front | Always |
 
 - **A clip is a lock signal only when meaningfully smaller than the monitor.** A machine-wide
   work-area clip (desktop minus taskbar, ~95%) is common; any-clip ran every desktop session locked.
@@ -259,7 +259,7 @@ mickeys. `LockDetector` (`src/cursor/lock_detector.*`, pure) decides, with hyste
   `src/transform/native_cursor.h`; the tick's result is `t.lockEff`, which every gate reads). The locked path
   pans from raw mickeys and re-parks the real pointer once per tick; the native cursor IS the real
   pointer, so DWM drew it wherever the hand had moved it between ticks.
-  Field case: DOOM: The Dark Ages menus under `lockApps` (2026-10-07), measured at 4.7x as 22 px
+  Field case: DOOM: The Dark Ages menus under a forced lock (2026-10-07), measured at 4.7x as 22 px
   spread slow and 74 px medium with jumps to 118 px, against 0-2 px free. Games show the pointer
   in menus and hide it for mouselook, so the lock applies only while `GetCursorInfo` reports it
   hidden. The render engine keeps the plain rule. The log line is `lock  pointer shown: free`.
@@ -271,7 +271,7 @@ stateDiagram-v2
     Free --> Locked: confined clip
     Free --> Locked: 6 ticks raw-active + cursor frozen
     Free --> Locked: warp anchor or box tell (warpLock)
-    Free --> Locked: seedLock() (lockApps, hidden-cursor zoom-in)
+    Free --> Locked: seedLock() (appMouseLocked, hidden-cursor zoom-in)
     Locked --> Free: 3 ticks tracking input, no recent warp landing
 ```
 
@@ -436,8 +436,8 @@ turns held pan keys into a view delta in screen space, so the feel does not chan
 A toggle (`fixedViewVk`/`fixedViewMods`, `fixedViewOn`; Settings "Anchor to centre") that keeps the
 zoomed view on the centre of the session monitor, like a scope in a mouselook game.
 
-- `WM_HOTKEY` flips the runtime-only `t.viewFixed` (never written to the ini). It survives zoom-out,
-  reloads and profile switches while a key can still toggle it; with none left a reload clears it,
+- `WM_HOTKEY` flips the runtime-only `t.viewFixed` (never written to the ini). It survives zoom-out
+  and reloads while a key can still toggle it; with none left a reload clears it,
   as it does Hide pointer and Inspect (#628). Device-lost clears it. It may share Hide pointer's or
   Inspect's key (06, "Keys that share a combo"); shared with Inspect it shows nothing, since Inspect wins.
 - `t.fixedEff = viewFixed && zoomed && !inspect`, set in `ResolveTickModes`. Inspect wins.

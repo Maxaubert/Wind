@@ -146,7 +146,7 @@ A rapid second switch rests the pending engine first, and every teardown path cl
 - **`transformExclude`** lists exes that never get Transform. Default: the common browsers
   (`zen.exe`, `firefox.exe`, `chrome.exe`, `msedge.exe`, `brave.exe`, `opera.exe`,
   `opera_gx.exe`, `vivaldi.exe`), because fullscreen browser video passes the game test. Matching
-  is `FgExeInList`: bare file name, case-insensitive, exact, the same as `noSwallowApps`.
+  is `FgExeInList`: bare file name, case-insensitive, exact.
 - **`churny_apps.txt`** (`%LOCALAPPDATA%\Wind`) is learned. A render device-lost within 30 s of a
   transform game session marks that session's exe (`MarkChurnyApp`, `src/core/fg_classify.cpp`), and later zoom-ins over it
   pick Render: one crash per app, not two. `tdrTest` bypasses the list for field tests. Evidence:

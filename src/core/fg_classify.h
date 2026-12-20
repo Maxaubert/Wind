@@ -32,7 +32,4 @@ bool IsOverlayFg(HWND fg);
 // Shell desktop (Progman/WorkerW) in front, issue #172.
 bool IsShellDesktopFg(HWND fg);
 
-// Keyboard-hook suspension list (issue #156).
-bool IsNoSwallowApp(HWND fg, const Config& cfg);
-
 }  // namespace wind

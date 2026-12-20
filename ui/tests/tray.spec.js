@@ -12,7 +12,6 @@ test.beforeEach(async ({ page }) => {
     const init = () => {
       if (window.__live) return;
       window.__live = { maxLevel: '12', model: 'transform', uiTheme: 'dark', ...(window.__cfgExtra || {}) };
-      window.__saved = { ...window.__live };
     };
     const listeners = new Set();
     const send = (data) => listeners.forEach((fn) => fn({ data }));
@@ -20,8 +19,7 @@ test.beforeEach(async ({ page }) => {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
         window.__msgs.push(msg);
-        if (msg.type === 'getConfig') { init(); send({ type: 'config', values: { ...window.__live }, saved: { ...window.__saved },
-          profiles: { names: ['Default'], active: 'Default' } }); }
+        if (msg.type === 'getConfig') { init(); send({ type: 'config', values: { ...window.__live } }); }
         else if (msg.type === 'setConfig') window.__live[msg.key] = msg.value;
         else if (msg.type === 'mpoState') send({ type: 'mpoState', disabled: false, bootKnown: true, atBoot: false });
       },
@@ -88,7 +86,7 @@ test('model: more than four enabled sliders read the first four as on, toggles a
 test('tab: below the sidebar divider, banner, performance card and both lists', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.side .lbl')).toHaveCount(0);   // no group labels
-  await expect(page.locator('.side nav.bottom .it')).toHaveText([/Preferences/, /Tray menu/, /About/]);
+  await expect(page.locator('.side nav.bottom .it')).toHaveText([/Preferences/, /Actions/, /Tray menu/, /About/]);
   await expect(page.locator('.side nav:not(.bottom) .it[data-g="tray"]')).toHaveCount(0);
   await page.locator('.side .it[data-g="tray"]').click();
   await expect(page.locator('h1')).toHaveText('Tray menu');
@@ -159,16 +157,6 @@ test('slider cap: at four the unchecked boxes are disabled and the count says fu
   await chk(page, 'sliders', 'Warmth').click();
   await expect(page.locator('[data-cnt="sliders"]')).toHaveText('3 of 4');
   await expect(chk(page, 'sliders', 'Zoom-in speed')).toBeEnabled();
-});
-
-test('tray changes are saved with the profile: they show the save capsule (2026-11-21)', async ({ page }) => {
-  await open(page);
-  await page.getByRole('switch', { name: 'Performance in the tray' }).check({ force: true });   // already on
-  await expect(page.locator('.capsule')).toHaveCount(0);
-  await chk(page, 'sliders', 'Arrow key speed').click();
-  await expect(page.locator('.capsule')).toContainText('1 unsaved change');   // traySliders (the order is still the default one)
-  await chk(page, 'sliders', 'Arrow key speed').click();   // back to the default layout: nothing to save
-  await expect(page.locator('.capsule')).toHaveCount(0);
 });
 
 const dragRow = async (page, list, from, to) => {

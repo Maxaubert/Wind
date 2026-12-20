@@ -332,7 +332,7 @@ if (Test-Path $lock) {
 }
 Set-Content $lock "suite=$Suite pid=$PID"
 # The ini is the configuration under test, so anything that edits it mid-run invalidates the run.
-# The usual culprit is the Settings window, which live-mirrors the active profile back into it -
+# The usual culprit is the Settings window, which writes every change into it at once -
 # but only when something changes, so an idle one is harmless and blocking on its mere presence
 # stopped legitimate work. Watching the file itself catches it, and catches anything else too.
 $iniPath = Join-Path $env:LOCALAPPDATA 'Wind\magnifier.ini'

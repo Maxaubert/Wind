@@ -68,7 +68,7 @@ Bound inputs are eaten so they never also fire in the focused app.
   the tag, so the mask keystroke counts as a key event there. Other injectors (AutoHotkey) count
   as real input.
 - Hide pointer, Anchor to centre and hotkey-mode quick zoom are suppressed by `RegisterHotKey`,
-  not the hook, so `noSwallowApps` does not free them. A combo another app (or another Wind key)
+  not the hook, so `appShareKeys` does not free them. A combo another app (or another Wind key)
   already owns fails to register; Wind logs a Warn instead of leaving a silently dead key.
 
 ## Keys that share a combo (#632, #628)
@@ -83,7 +83,7 @@ tested against `tests/fixtures/key_share_cases.txt`.
     swallowing off it would fire twice). Inspect's key edge copies Inspect's new state to it.
   - Anchor on Hide's combo (without Inspect) rides Hide's one registration; `WM_HOTKEY` copies Hide's
     new state to it (a second `RegisterHotKey` on one combo fails).
-  - A toggle riding Inspect's key follows the hook's rules, so in a `noSwallowApps` app that key also
+  - A toggle riding Inspect's key follows the hook's rules, so in an `appShareKeys` program that key also
     reaches the app (its own `RegisterHotKey` would have suppressed it).
   - Riders copy the leader's state rather than flipping on their own, so they stay in step even after
     one is cleared alone (device-lost clears Inspect and the anchor, not Hide).
@@ -92,7 +92,7 @@ tested against `tests/fixtures/key_share_cases.txt`.
   are a subset of another row's on the same key (a hook bind on F9 also eats Ctrl+F9), and Win+Esc.
   Switched-off rows and quick zoom outside hotkey mode count as unbound. A clash already in an ini is
   left alone (not in `droppedBinds`), so no saved setup is stripped.
-- A toggle no key can reach any more after a reload (switch off, key cleared, profile switch, a
+- A toggle no key can reach any more after a reload (switch off, key cleared, another program's rule, a
   failed registration) is switched off (`ToggleHasTrigger`).
 
 ## Bind rules
@@ -108,7 +108,7 @@ tested against `tests/fixtures/key_share_cases.txt`.
 - Button codes: 1/2 side buttons, 3/4/5 left/right/middle click. Clicks need modifiers, never Ctrl
   or Shift alone.
 - The most specific matching slot wins.
-- `panKeysOn`, `hideCursorOn`, `cursorLockOn` and `fixedViewOn` (default 1, per profile) make `ParseConfig` read
+- `panKeysOn`, `hideCursorOn`, `cursorLockOn` and `fixedViewOn` (default 1) make `ParseConfig` read
   that bind as unbound when 0, while the ini keeps the binding.
 
 ## Wheel and pan binds
@@ -153,10 +153,10 @@ bound key held while `keyPressed()` says up means the hook is gone. After a 250 
 releases swallowed-key records and posts `kMsgSetKbHook` to the hook thread, which must install
 the hook itself.
 
-**`noSwallowApps`.** An LL keyboard hook taxes system input just by existing: the raw input thread
+**`appShareKeys`** (Share zoom keys on a program's Actions page). An LL keyboard hook taxes system input just by existing: the raw input thread
 waits on the hooking thread for every keystroke, so a held auto-repeating key puts a stall into the
-mouse stream of the foreground game. Listing an exe uninstalls the keyboard hook while that app is
-foreground (a ~10 Hz probe, `setKeyboardHookWanted(false)`); binds keep working through polling.
+mouse stream of the foreground game. The switch uninstalls the keyboard hook while that program is
+in front (`setKeyboardHookWanted(false)`); binds keep working through polling.
 Off by default.
 
 ## Bound keys still reach games

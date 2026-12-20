@@ -3,7 +3,7 @@
 #pragma once
 // Learned pointer-ballistics gain - PURE (no <windows.h>), unit-tested.
 //
-// THE PROBLEM. Locked-regime panning (mouselook games, lockApps) cannot use the OS cursor as its
+// THE PROBLEM. Locked-regime panning (mouselook games, appMouseLocked) cannot use the OS cursor as its
 // speed oracle - the game confines or warps the pointer - so it pans from raw HID mickeys. Raw
 // mickeys miss everything Windows applies to the real cursor: the pointer-speed slider, the
 // "Enhance pointer precision" curve, and a set of undocumented device/polling-rate dependent

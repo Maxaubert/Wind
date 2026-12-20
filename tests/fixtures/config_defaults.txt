@@ -4,8 +4,10 @@
 # key<TAB>min<TAB>max<TAB>default
 transformExclude	-	-	zen.exe,firefox.exe,chrome.exe,msedge.exe,brave.exe,opera.exe,opera_gx.exe,vivaldi.exe
 renderExclude	-	-	
-noSwallowApps	-	-	
-lockApps	-	-	
+appShareKeys	-	-	0
+appMouseLocked	-	-	0
+appAnchor	-	-	0
+actions	-	-	
 engineGame	-	-	auto
 engineAcrylic	-	-	auto
 engineDesktop	-	-	auto

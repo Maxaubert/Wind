@@ -26,7 +26,7 @@ compile the same sources with different defines, and the tray and settings hosts
 | `installer` | `dist\Wind-Setup-x64-<ver>.exe` | `makensis /WX installer\wind.nsi` (packs `build\*.exe` and `ui\dist`), then `tools\installer_check.ps1` |
 
 **A dev build's runtime files live in `build\`.** `build\` is writable, so `ResolveIniPath()` and
-`ResolveLogDir()` keep a dev build's `magnifier.ini`, `profiles\` and `logs\` next to
+`ResolveLogDir()` keep a dev build's `magnifier.ini` and `logs\` next to
 `build\Wind.exe`, as they did at the root before. Deleting `build\` deletes them too; an ini left at
 the root by an older clone is no longer read (move it into `build\` to keep it). A self-test writes
 `wind_selftest.png` and `wind_hdr_diag.txt` to its working directory, so
@@ -56,7 +56,7 @@ headlessly, so the unit tests are the only verification loop that runs everywher
 
 - The `test` target compiles `tests\*.cpp` with `/DWIND_TESTS` against only the pure sources. The
   authoritative list is the `:test` target in `build.bat`; today it is `transform`,
-  `zoom_controller`, `config`, `profiles`, `cursor_mapper`, `lock_detector`, `cursor_lock`,
+  `zoom_controller`, `config`, `ini_keys`, `actions`, `cursor_mapper`, `lock_detector`, `cursor_lock`,
   `crosshair`, `ini_edit`, `logging`, `tray_items`, `hitch_record`, `render_params` and
   `tray_app/tray_pin_logic`.
 - Header-only pure modules (`engine_pick.h`, `drag_follow.h`, `hdr_scale.h`, `keybind_rules.h`,
@@ -67,12 +67,11 @@ headlessly, so the unit tests are the only verification loop that runs everywher
   the example: `ParseConfig` and `StripUiOnlyKeys` above, `LoadConfig` and the only
   `#include <windows.h>` below.
 - Thin header-only Win32 I/O layers may be tested too, from a test file that includes
-  `<windows.h>` itself: `tests/test_profiles_io.cpp` exercises `src/config/profiles_io.h` against real
+  `<windows.h>` itself: `tests/test_ini_io.cpp` exercises `src/config/ini_io.h` against real
   temp files. They need no Wind runtime, so they still run headless.
 - `tests/fixtures/keybind_cases.txt` is shared by the C++ and the JavaScript bind rules. The JS half
   is `ui/tests/keybind-rules.nodetest.mjs`, run by `npm run test:rules` in `ui/` (`node --test`, no
-  browser) and by CI. `tests/fixtures/global_keys.txt` does the same for the profile-global keys
-  (`ui/tests/global-keys.nodetest.mjs`).
+  browser) and by CI.
 - Config defaults are checked from both sides. `tests/test_config_defaults.cpp` walks every key of
   `DefaultIniText()` against `Config{}` (a new template key needs an `F(key)` line there) and compares
   `tests/fixtures/config_defaults.txt` (key, clamp min and max, default; generated from `Config{}` and
@@ -159,7 +158,7 @@ sets are listed and each skips itself when the other runs. Details in `installer
    HKCU is the elevated token's, which is an admin's whenever a standard user elevated with other
    credentials. Autostart goes in HKLM `...\CurrentVersion\Run`.
 2. **Launch Wind through explorer.exe, not `Exec`.** `Exec` hands Wind the admin token, and
-   `ResolveIniPath()` then puts the ini, profiles and logs in the admin's profile.
+   `ResolveIniPath()` then puts the ini and logs in the admin's profile.
 3. **Stop Wind by asking, not killing.** `WIND_QUIT_RUNNING` sets `Local\Wind_QuitRequest` and waits
    for the process to exit; only a clean exit restores the OS cursor and releases `ClipCursor`. The
    single-instance mutex frees ~3 ms into teardown, long before the process is gone, so the macro

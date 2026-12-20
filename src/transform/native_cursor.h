@@ -28,7 +28,7 @@ inline bool UseNativeCursor(int txNativeCursor) {
     return txNativeCursor != 0;
 }
 
-// A VISIBLE POINTER IS A FREE POINTER (field video 2026-10-07, DOOM: The Dark Ages menus). lockApps
+// A VISIBLE POINTER IS A FREE POINTER (field video 2026-10-07, DOOM: The Dark Ages menus). appMouseLocked
 // and the lock tells put a session on the locked path: the view pans from raw mickeys and the weld
 // re-parks the real pointer at the view's centre once per tick. The native cursor is the REAL
 // pointer, drawn by DWM wherever the hand has moved it between ticks, so the locked path made it

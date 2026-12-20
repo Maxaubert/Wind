@@ -7,7 +7,7 @@ are frozen history cited from code, not kept in step with it.
 
 ## Commands
 - All build output goes to `build\` (exes, PDBs, `ui\dist` copy; objects in `build\obj\<target>\`),
-  never the repo root. A dev `build\Wind.exe` keeps its ini, profiles and logs in `build\`. See 11.
+  never the repo root. A dev `build\Wind.exe` keeps its ini and logs in `build\`. See 11.
 - `build.bat`: `Wind.exe` + `WindTray.exe` (uiAccess=false). Wind refuses to start without UIAccess;
   run a plain build with `WIND_ALLOW_NO_UIACCESS=1` (or `WIND_SELFTEST=1`).
 - `build.bat test`: builds and runs the doctest binary; exit 0 = pass.
@@ -35,8 +35,9 @@ are frozen history cited from code, not kept in step with it.
   `transform` (default) or `render`, picked per session by the pure `src/engine/engine_pick.h`. Auto
   (`hybrid`) was removed as an option (#508) and, like the retired `magnify`, parses as `transform`;
   do not revive either. See 03, 04, 05.
-- Profiles: `profiles\<Name>.ini` next to the live ini; the live ini is the session, the profile file
-  the saved state. See 08.
+- Actions (settings per program): one `actions=` key, pure model in `src/config/actions.*`, mirrored in
+  `ui/src/actions/actionsModel.js`. Rules go on top of the ini text and never write it. Every change is
+  saved at once; profiles are gone (0.34.0). See 08.
 - Settings UI: schema-driven Svelte (`ui/src/settings-schema.js`). Files both settings apps use (Windows `ui/`,
   Mac `mac/ui/`) live once in `ui-shared/src`, imported as `$shared/...`: a change there ships on both, so run
   both UI suites (`ui/` and `mac/ui/`). `HandleWebMessage` in
@@ -48,7 +49,7 @@ are frozen history cited from code, not kept in step with it.
 - **Logic the tests cover stays free of `<windows.h>`.** The test build compiles only the `.cpp`
   files listed in `build.bat :test`, with `WIND_TESTS` defined; a file that straddles puts its OS
   half under `#ifndef WIND_TESTS` (`config.cpp`). Thin Win32 I/O headers may be tested from a test
-  file that includes `<windows.h>` itself (`test_profiles_io.cpp`). See 11.
+  file that includes `<windows.h>` itself (`test_ini_io.cpp`). See 11.
 
 Chapter numbers refer to `docs/architecture/NN-*.md`.
 
@@ -72,11 +73,10 @@ Chapter numbers refer to `docs/architecture/NN-*.md`.
   Never add `QS_RAWINPUT`/`QS_INPUT` to the mask.
 - Tick counts depend on the refresh rate; derive new ones through `TicksAtHz`/`setTickRate`.
 - A config reload rebuilds `ZoomController`; UI-only keys are stripped by `StripUiOnlyKeys` so they
-  never reload. Add new UI-only keys to `kUiOnlyKeys` (`src/config/profiles.h`) and
-  `tests/fixtures/global_keys.txt` (the UI's `GLOBAL_KEYS` is tested against it).
+  never reload. Add new UI-only keys to `kUiOnlyKeys` (`src/config/ini_keys.h`).
 
 **Cursor (07)**
-- In a transform session the lock (`lockApps`, tells) applies only while the pointer is hidden
+- In a transform session the lock (`appMouseLocked`, tells) applies only while the pointer is hidden
   (`LockApplies`); gates read `t.lockEff`, not `t.detector.locked()`. See 07.
 - Native cursor (Mouse tracking = Native, both sampling modes; `src/transform/native_cursor.h`): DWM
   draws the real pointer via Wind's cursor lens (a hidden `WC_MAGNIFIER` window, built on the tick

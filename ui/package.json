@@ -2,7 +2,7 @@
   "name": "wind-config-ui",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "vite", "build": "vite build", "test": "playwright test", "test:rules": "node --test tests/keybind-rules.nodetest.mjs tests/config-defaults.nodetest.mjs tests/global-keys.nodetest.mjs" },
+  "scripts": { "dev": "vite", "build": "vite build", "test": "playwright test", "test:rules": "node --test tests/keybind-rules.nodetest.mjs tests/config-defaults.nodetest.mjs" },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",

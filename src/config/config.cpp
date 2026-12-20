@@ -3,7 +3,7 @@
 #include "config.h"
 #include "keybind_rules.h"   // one safety rule set for every bind (#285)
 #include "ini_edit.h"   // wheel migration (#318): pure text edits
-#include "profiles.h"   // kUiOnlyKeys: what StripUiOnlyKeys drops
+#include "ini_keys.h"   // kUiOnlyKeys: what StripUiOnlyKeys drops
 #include <map>
 #include <cstring>
 #include <sstream>
@@ -232,6 +232,9 @@ constexpr ValueRow kValueRows[] = {
     BoolRow("hideCursorOn", &Config::hideCursorOn),
     BoolRow("cursorLockOn", &Config::cursorLockOn),
     BoolRow("fixedViewOn", &Config::fixedViewOn),
+    BoolRow("appShareKeys", &Config::appShareKeys),       // set by Actions rules, not by the global pages
+    BoolRow("appMouseLocked", &Config::appMouseLocked),
+    BoolRow("appAnchor", &Config::appAnchor),
     // 30x cap (#429): above it the smooth path's half-texel jumps reach 15-25 px and the pointer
     // runs off the screen; must be >= the 1.0 min zoom level.
     DblRange("maxLevel", &Config::maxLevel, 1.0, 30.0),
@@ -380,8 +383,7 @@ static bool ApplyEmptyableKey(Config& c, const std::string& key, const std::stri
     // defaults, so a list with defaults could never be emptied at all.
     if (key == "transformExclude") { c.transformExclude = val; return true; }
     if (key == "renderExclude")    { c.renderExclude    = val; return true; }
-    if (key == "noSwallowApps")    { c.noSwallowApps    = val; return true; }
-    if (key == "lockApps")         { c.lockApps         = val; return true; }
+    if (key == "actions")          { c.actions          = val; return true; }
     // Per-window-type engine preferences. Parsed here with the lists rather than in ApplyValueKey,
     // because an empty value must mean "back to auto" and the numeric guard would skip it.
     if (key == "engineGame")    { c.engineGame    = val.empty() ? "auto" : val; return true; }
@@ -436,8 +438,7 @@ std::string StripUiOnlyKeys(const std::string& iniText) {
         size_t b = line.find_first_not_of(" \t");
         bool uiOnly = false;
         if (b != std::string::npos) {
-            // The keys the core never reads (kUiOnlyKeys, src/config/profiles.h). `profile` is not one:
-            // a profile switch must still reload the core.
+            // The keys the core never reads (kUiOnlyKeys, src/config/ini_keys.h).
             for (const char* k : kUiOnlyKeys) {
                 const size_t n = strlen(k);
                 if (line.compare(b, n, k) == 0 && b + n < line.size() && line[b + n] == '=') { uiOnly = true; break; }
@@ -655,18 +656,11 @@ std::string DefaultIniText() {
                ";   over heavy games). render = GPU capture+overlay. Anything else runs transform.\n"
                ";   Applies live.\n"
                "model=transform\n"
-               "; noSwallowApps: programs where Wind stops intercepting its keyboard binds.\n"
-               ";   Watching the keyboard makes Windows hand us every keystroke and WAIT before it\n"
-               ";   delivers anything else - including mouse movement to the game. Holding a key\n"
-               ";   auto-repeats ~30x/s, so it stalls the mouse that often: panning is smooth until\n"
-               ";   you hold a key, then it stutters. Suspending the hook removes the stall.\n"
-               ";   Trade-off: the app then also SEES the zoom key. In a raw-input game that was\n"
-               ";   already true (a hook cannot block raw input), so there you lose nothing.\n"
-               ";   Comma-separated exe names, case-insensitive, exact name match, applied whenever\n"
-               ";   one of them is foreground.  Example: noSwallowApps=RDR2.exe,eldenring.exe\n"
-               ";   Empty (default) = keys stay swallowed everywhere, as before. The Settings UI\n"
-               ";   manages this list (Keybinds -> Release keys in these apps).\n"
-               "noSwallowApps=\n"
+               "; actions: settings that differ while a program runs or is in front. Edit them on the\n"
+               ";   Actions page. One rule: program.exe:front:on:maxLevel=12,model=render (front or\n"
+               ";   running, on or off), rules separated by |. A setting a rule does not name follows\n"
+               ";   the value in this file.\n"
+               "actions=\n"
                "; multiMonitor: 1=magnify whichever monitor the cursor is on at zoom-in; 0=primary only\n"
                "multiMonitor=1\n"
                "; cropCapture (opt-in): 0=always copy all changed regions (cache never stale, default);\n"
@@ -710,7 +704,7 @@ std::string DefaultIniText() {
 // --- File I/O (excluded from the pure test build via WIND_TESTS) ------------
 #include <windows.h>
 #include <fstream>
-#include "profiles_io.h"   // ReadTextFileOk / WriteTextFileAtomic: retry through the replace window
+#include "ini_io.h"   // ReadTextFileOk / WriteTextFileAtomic: retry through the replace window
 #include "logging.h"
 namespace wind {
 bool TryLoadConfig(const std::wstring& path, Config& out) {
