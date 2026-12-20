@@ -380,6 +380,9 @@ void TransformModel::enterSession() {
         // pointer). The blank runs before any cursor lens style is on, where swaps are free.
         CURSORINFO ci{}; ci.cbSize = sizeof(ci);
         updateSpriteLayer();
+        // Paint from the pointer as it is now: the last session's shape (an I-beam, say) must not be
+        // held over by the arrow settle (#645) into the first frames of this one.
+        sprite_->invalidateShape();
         if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) != 0 &&
             sprite_->refreshShape() == CursorSprite::ShapeStatus::Rendered) {
             sprite_->moveTo(ci.ptScreenPos.x, ci.ptScreenPos.y);

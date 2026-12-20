@@ -14,6 +14,7 @@ on:
       - 'ui-shared/**'
       - '!mac/**.md'
       - '!mac/docs/**'
+      - 'mac/CHANGELOG.md'
       - 'LICENSE'
       - 'THIRD-PARTY-NOTICES.md'
       - 'tests/fixtures/shared/**'
@@ -63,17 +64,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           v=$(cat VERSION)
+          new=$(pwsh -NoProfile -File ../tools/changelog.ps1 -Notes mac)   # no section: no release (bash -e)
           tag="mac-v$v"
           zip="dist/Wind-mac-$v.zip"
           sha=$(shasum -a 256 "$zip" | cut -d' ' -f1)
           cat > notes.md <<NOTES
           Wind for Mac $v: fullscreen magnifier for macOS. Tested on macOS 27 on Apple silicon.
 
+          ## What's new
+
+          __WHATS_NEW__
+
           **Install:** unzip, move Wind.app to Applications, then right-click it and choose Open (it is not signed with an Apple Developer ID yet, so macOS asks once). If macOS still refuses, run \`xattr -dr com.apple.quarantine /Applications/Wind.app\`.
           Wind then asks for Accessibility (needed to zoom), and the Render engine asks for Screen Recording.
 
           SHA-256 of Wind-mac-$v.zip: \`$sha\` (commit ${GITHUB_SHA::7}).
           NOTES
+          NEW="$new" python3 -c "import os; s=open('notes.md').read(); open('notes.md','w').write(s.replace('__WHATS_NEW__', os.environ['NEW']))"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release edit "$tag" --notes-file notes.md --latest=false
             gh release upload "$tag" "$zip" --clobber

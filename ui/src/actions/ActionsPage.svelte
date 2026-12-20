@@ -112,8 +112,13 @@
   {/each}
 {:else if items.length}
   <h2>Programs</h2>
-  <DragList {items} label="Programs" {announce} onRowClick={(it) => onOpen(it.index)}
-            onReorder={(keys) => onRules(keys.map((k) => items.find((i) => i.key === k).rule))}>
+  <!-- While a removed row folds away (0.9 s) the list takes no drag or pick-up: the fading row is still in
+       it, so an order made then would count it, bring the removed program back or land one row off. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="lst" onpointerdowncapture={(e) => { if (leaving) e.stopPropagation(); }}
+       onkeydowncapture={(e) => { if (leaving && (e.key === ' ' || e.key === 'Enter') && e.target.closest('.grip')) { e.preventDefault(); e.stopPropagation(); } }}>
+  <DragList {items} label="Programs" {announce} onRowClick={(it) => { if (!it.gone) onOpen(it.index); }}
+            onReorder={(keys) => onRules(keys.filter((k) => k !== '__leaving').map((k) => items.find((i) => i.key === k).rule))}>
     {#snippet row(it)}
       <span class="ic">{@html iconSvg('actions', 24)}</span>
       <!-- The click bubbles to the row, which opens the page. -->
@@ -133,6 +138,7 @@
       </div>
     {/snippet}
   </DragList>
+  </div>
   {#if infoItem}
     <InfoCard id="info-card" anchor={infoAnchor} items={ownList(infoItem.rule, values)} onClose={() => (infoKey = null)} />
   {/if}

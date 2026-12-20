@@ -171,3 +171,38 @@ TEST_CASE("the ease-out is time-based, not tick-based") {
     for (int i = 0; i < 50;  ++i) b.tick(0.014);
     CHECK(a.level() == doctest::Approx(b.level()).epsilon(0.02));
 }
+
+TEST_CASE("a new ceiling keeps a running wheel glide and release ease-out (audit 2026-12-20)") {
+    // A rule switch (Actions) reloads the config in mid-zoom: only maxLevel may change, the motion carries on.
+    ZoomController z(1.0, 16.0);
+    z.setProfile(1.0, 1.0, false, 3.0, 0.2);
+    z.wheelNotches(5);
+    z.tick(0.007);
+    const double mid = z.level();
+    REQUIRE(z.hasTarget());
+    z.setMaxLevel(16.0);
+    CHECK(z.hasTarget());
+    CHECK(z.level() == doctest::Approx(mid));
+    for (int i = 0; i < 300; ++i) z.tick(0.007);
+    CHECK(z.level() > mid);                          // the glide went on to its target
+
+    ZoomController h(1.0, 16.0);
+    h.setProfile(1.0, 1.0, false, 3.0, 0.2);
+    h.setDirection(ZoomDir::In);
+    for (int i = 0; i < 40; ++i) h.tick(0.007);
+    h.setDirection(ZoomDir::None);                   // released: the ease-out starts
+    const double rel = h.level();
+    h.setMaxLevel(16.0);
+    h.tick(0.007);
+    CHECK(h.level() > rel);                          // still easing out, not a dead stop
+}
+
+TEST_CASE("a lower ceiling clamps the level and the wheel target") {
+    ZoomController z(1.0, 16.0);
+    z.setLevel(8.0);
+    z.wheelNotches(10);
+    z.setMaxLevel(4.0);
+    CHECK(z.level() == doctest::Approx(4.0));
+    for (int i = 0; i < 300; ++i) z.tick(0.007);
+    CHECK(z.level() <= 4.0 + 1e-9);
+}

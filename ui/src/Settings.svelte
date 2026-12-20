@@ -65,7 +65,15 @@
       for (const d of found) for (const k of d.keys) { v[k] = '0'; setConfig(k, '0'); }
       dropped = found;
     }
+    // The open program's page follows the program, not its place in the list: an outside edit (the
+    // ini file, the tray) can add or remove rules before it. Gone: back to the list.
+    const was = openRule >= 0 ? rules[openRule] : null;
     values = v;
+    if (was) {
+      const now = parseActions(v.actions);
+      const i = now.findIndex((r) => r.when === was.when && r.exe.toLowerCase() === was.exe.toLowerCase());
+      if (i !== openRule) openRule = i;
+    }
     // Opened by the startup check (WindTray, --update): show the update panel at once.
     if (s.openUpdate && !loaded) checkUpdate(true);
     // The host reports the engine Wind really runs; the ini only says what it will run next start.

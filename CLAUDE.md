@@ -165,6 +165,8 @@ Chapter numbers refer to `docs/architecture/NN-*.md`.
 - Every push to `main` that can change the binary rebuilds and republishes the installer
   (`.github/workflows/release.yml`). Bumping `src/version.h` (the only version declaration) cuts a
   new release; otherwise the current release's assets are refreshed. Never hand-upload an asset.
+- A PR that changes an app needs a new version and a plain-words section for it in `CHANGELOG.md`
+  (Mac: `mac/VERSION`, `mac/CHANGELOG.md`). `tools/changelog.ps1` gates it; no section, no release. See 11.
 - CI signs nothing. Setup signs the UIAccess build per PC (`installer/local-sign.ps1`). Never put the
   self-signed dev certificate in CI.
 - `alpha.yml` (manual) builds any branch as pre-release `v<ver>-alpha.<sha>`; it keeps the newest 5

@@ -37,10 +37,11 @@ on:
       - '!.github/workflows/mac.yml'
       # Text that ships IN the installer, so a change to it must republish: the licence it
       # shows and installs (wind.nsi, LICENSE.txt), the notices it installs, and the release
-      # notes this workflow publishes with it.
+      # notes and What's new section this workflow publishes with it.
       - 'LICENSE'
       - 'THIRD-PARTY-NOTICES.md'
       - '.github/release-notes.md'
+      - 'CHANGELOG.md'
   workflow_dispatch:
 
 permissions:
@@ -57,6 +58,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # First, before the long build: no What's new section for this version, no release.
+      - name: What's new section
+        shell: pwsh
+        run: ./tools/changelog.ps1 -Notes windows
+
       # Version read, unit tests, keybind JS test, Playwright UI suite and tools/release.ps1, shared
       # with alpha.yml. Any failing gate fails the job before anything is published.
       - name: Build installer (shared with alpha.yml)
@@ -71,7 +77,10 @@ jobs:
           $exe = "dist/Wind-Setup-x64-$v.exe"
           if (-not (Test-Path $exe)) { throw "installer not produced: $exe" }
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash
+          $new = (pwsh -NoProfile -File tools/changelog.ps1 -Notes windows) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or -not $new) { throw "no What's new section for $v" }
           (Get-Content .github/release-notes.md -Raw).
+            Replace('__WHATS_NEW__', $new).
             Replace('__VERSION__', $v).
             Replace('__SHA256__', $sha).
             Replace('__COMMIT__', '${{ github.sha }}'.Substring(0,7)) |
