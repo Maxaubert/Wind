@@ -27,6 +27,9 @@ ReleaseInfo ParseLatestRelease(const std::string& json);
 std::string WhatsNewSection(const std::string& body);
 // One note per "- " line. "New:", "Faster:" and "Fixed:" at the start pick the kind; no prefix is "new".
 std::vector<UpdateNote> ParseNotes(const std::string& section);
+// The release page of a version: https://github.com/Maxaubert/Wind/releases/tag/v0.35.0. Empty when
+// `version` is not a plain version number, so nothing else can ever be opened through it.
+std::string ReleasePageUrl(const std::string& version);
 // The bridge message for the page: {"type":"updateInfo","status":...}.
 std::string UpdateInfoJson(const std::string& status, const std::string& current, const ReleaseInfo* rel = nullptr);
 

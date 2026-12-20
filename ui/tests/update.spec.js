@@ -95,7 +95,34 @@ test('a real update: the version, size and notes come from the host', async ({ p
   const dlg = page.getByRole('dialog', { name: 'Wind 0.36.1' });
   await expect(dlg.locator('.sub').first()).toHaveText('A thing.');     // the headline is the first new item
   await expect(dlg.locator('.tag')).toHaveText(['1 new', '1 faster', '1 fixed']);
-  await expect(dlg.locator('.meta')).toContainText('13.9 MB');
+  await expect(dlg.locator('.meta').first()).toContainText('13.9 MB');
+  // Wind cannot install a real update by itself yet: Download opens its release page, no pretend install.
+  await expect(dlg.getByRole('button', { name: 'Install' })).toHaveCount(0);
+  await dlg.getByRole('button', { name: 'Download' }).click();
+  expect(await page.evaluate(() => window.__msgs.filter((m) => m.type === 'openRelease'))).toEqual([{ type: 'openRelease', version: '0.36.1' }]);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(pill(page)).toHaveText(/Update to 0\.36\.1/);                 // the sidebar button stays
+});
+
+test('a late answer after Cancel keeps the panel closed and changes nothing', async ({ page }) => {
+  await page.evaluate(() => { window.__hold = []; });
+  await page.evaluate(() => {   // the host answers only when the test says so
+    const post = window.chrome.webview.postMessage;
+    window.chrome.webview.postMessage = (m) => { if (m.type === 'checkUpdate') { window.__msgs.push(m); window.__hold.push(m); } else post(m); };
+  });
+  await findUpdate(page);
+  await expect(page.getByRole('dialog', { name: 'Checking for updates' })).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await page.evaluate(() => window.__hostSend({ type: 'updateInfo', status: 'test', current: '0.34.0' }));
+  await page.waitForTimeout(150);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(pill(page)).toHaveCount(0);
+  // Check again, then two answers: the first counts, the second (late) one is dropped mid-install.
+  await page.locator('[data-key="__checkUpdate"]').getByRole('button').click();
+  await page.evaluate(() => window.__hostSend({ type: 'updateInfo', status: 'test', current: '0.34.0' }));
+  await page.getByRole('dialog').getByRole('button', { name: 'Install' }).click();
+  await page.evaluate(() => window.__hostSend({ type: 'updateInfo', status: 'test', current: '0.34.0' }));
+  await expect(page.getByRole('dialog', { name: 'Updating Wind' })).toBeVisible();
 });
 
 test('up to date and no answer: said in the panel, no sidebar button', async ({ page }) => {

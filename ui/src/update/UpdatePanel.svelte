@@ -5,7 +5,7 @@
   // install with a progress bar, then Later and Restart. Wind never restarts by itself.
   // Icons: flame = new, bolt = faster, wrench = fixed (owner, 2026-12-20). Coloured SVG, no emojis.
   import { dialog } from '$shared/lib/dialog.js';
-  import { update, hide, install, cancelInstall, restart, check } from './update.svelte.js';
+  import { update, hide, install, cancelInstall, restart, check, download } from './update.svelte.js';
   const { version: from = '' } = $props();
 
   const count = (k) => update.notes.filter((n) => n.kind === k).length;
@@ -41,11 +41,20 @@
           <li>{@render kindIcon(n.kind)}<span>{#if n.title}<b>{n.title}</b> {/if}{n.text}</span></li>
         {/each}
       </ul>
-      <p class="meta">From {from} · {update.sizeMb} MB</p>
-      <div class="btns">
-        <button type="button" class="chip" onclick={hide}>Cancel</button>
-        <button type="button" class="chip primary" data-autofocus onclick={() => install()}>Install</button>
-      </div>
+      <p class="meta">From {from}{update.sizeMb ? ' · ' + update.sizeMb + ' MB' : ''}</p>
+      {#if update.test}
+        <div class="btns">
+          <button type="button" class="chip" onclick={hide}>Cancel</button>
+          <button type="button" class="chip primary" data-autofocus onclick={() => install()}>Install</button>
+        </div>
+      {:else}
+        <!-- A real update: Wind cannot install it by itself yet, so the release page with its setup opens. -->
+        <p class="meta">Download opens the release page. Run Wind-Setup-x64.exe from there.</p>
+        <div class="btns">
+          <button type="button" class="chip" onclick={hide}>Later</button>
+          <button type="button" class="chip primary" data-autofocus onclick={download}>Download</button>
+        </div>
+      {/if}
     {:else if update.phase === 'installing'}
       <h2 id="upd-t" class="plain">Updating Wind</h2>
       <p class="sub">{from} → {update.version}</p>

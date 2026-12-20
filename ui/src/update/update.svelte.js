@@ -1,15 +1,16 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
 // The updater's state, shared by the sidebar button and the panel. The check is real: the host asks GitHub
-// for the newest release (src/platform/update_check.*) and answers updateInfo. The install is still PRETEND:
-// a progress animation, nothing is downloaded or installed. updateTest=1 in the ini makes the host answer
-// "test", which shows a pretend update.
+// for the newest release (src/platform/update_check.*) and answers updateInfo. A real update offers
+// Download, which opens its release page (the host builds the link from the version). The install with
+// progress and Restart is PRETEND and shows only for the test switch: updateTest=1 in the ini makes the
+// host answer "test" (update.test), and nothing is downloaded or installed.
 //
 // phase: 'none' | 'checking' | 'uptodate' | 'error' | 'available' | 'installing' | 'installed' | 'failed'
 // step while installing: 0 downloading, 1 checking the download, 2 installing. p: 0..1 over all three.
 import { windowControl, post, onMessage } from '../bridge.js';
 
-export const update = $state({ phase: 'none', open: false, version: '', sizeMb: 0, headline: '', notes: [], p: 0, step: 0 });
+export const update = $state({ phase: 'none', open: false, test: false, version: '', sizeMb: 0, headline: '', notes: [], p: 0, step: 0 });
 
 const PRETEND = {
   version: '0.35.0', sizeMb: 14, headline: 'Programs get their own settings',
@@ -33,8 +34,11 @@ export function check(open = true) {
   if (open) update.open = true;
   post({ type: 'checkUpdate' });
 }
-// The host's answer. status: available | none | error | test.
+// The host's answer. status: available | none | error | test. Only the answer to a check still in
+// progress counts: after Cancel, or once a second answer already came in, a late one is dropped.
 export function answer(m) {
+  if (update.phase !== 'checking') return;
+  update.test = m.status === 'test';
   if (m.status === 'test') Object.assign(update, PRETEND, { phase: 'available' });
   else if (m.status === 'available') {
     const notes = (m.notes || []).map((n) => ({ kind: n.kind, text: n.text }));
@@ -58,9 +62,15 @@ export function listen() {
 }
 export const show = () => { update.open = true; };
 // Cancel or Later: the button stays in the sidebar. Closing an up-to-date or error answer clears it.
-export const hide = () => { update.open = false; if (['uptodate', 'error', 'checking'].includes(update.phase)) update.phase = 'none'; };
+export const hide = () => { update.open = false; wantOpen = false; if (['uptodate', 'error', 'checking'].includes(update.phase)) update.phase = 'none'; };
 
-// The pretend install: about four seconds through the three steps. Cancel works until Installing starts.
+// A real update: the release page opens in the browser, and the panel closes (the sidebar button stays).
+export function download() {
+  post({ type: 'openRelease', version: update.version });
+  update.open = false;
+}
+
+// The pretend install (test switch only): about four seconds through the three steps. Cancel works until Installing starts.
 export function install(ms = 4200) {
   clearInterval(timer);
   Object.assign(update, { phase: 'installing', open: true, p: 0, step: 0 });

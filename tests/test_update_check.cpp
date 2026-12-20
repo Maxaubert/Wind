@@ -51,3 +51,33 @@ TEST_CASE("update: no tag, no section, no installer: nothing is made up") {
     CHECK(WhatsNewSection("## Install\n- x").empty());
     CHECK(UpdateInfoJson("none", "0.34.0") == "{\"type\":\"updateInfo\",\"status\":\"none\",\"current\":\"0.34.0\"}");
 }
+
+TEST_CASE("update: the installer size comes from its own asset, whatever comes between") {
+    // Real assets carry a nested uploader object whose URLs hold braces, and the order is not fixed.
+    const std::string json =
+        "{\"tag_name\":\"v0.35.0\",\"assets\":["
+        "{\"url\":\"u\",\"name\":\"Wind-Setup-x64.exe\",\"uploader\":{\"login\":\"x\",\"size\":5,"
+        "\"following_url\":\"https://api.github.com/users/x/following{/other_user}\"},\"content_type\":\"a\",\"size\":15000000},"
+        "{\"name\":\"other.ots\",\"size\":0}],\"body\":\"\"}";
+    CHECK(ParseLatestRelease(json).installerBytes == 15000000);
+    const std::string later =
+        "{\"tag_name\":\"v0.35.0\",\"assets\":[{\"name\":\"a.ots\",\"size\":7,\"uploader\":{\"html_url\":\"h{}\"}},"
+        "{\"name\":\"b\",\"label\":\"x}\",\"size\":9},{\"size\":123,\"name\":\"Wind-Setup-x64.exe\"}]}";
+    CHECK(ParseLatestRelease(later).installerBytes == 123);
+    CHECK(ParseLatestRelease("{\"assets\":[{\"name\":\"x.exe\",\"size\":5}]}").installerBytes == 0);
+    CHECK(ParseLatestRelease("{\"assets\":[{\"name\":\"Wind-Setup-x64.exe\",\"size\":").installerBytes == 0);   // cut off
+}
+
+TEST_CASE("update: a wrapped bullet is joined, a sub-point is not") {
+    const auto n = ParseNotes("- Fixed: a long line that goes on\n  in a second line.\n  - a sub point\n    still the sub point\n- New: next.");
+    REQUIRE(n.size() == 2);
+    CHECK(n[0].text == "A long line that goes on in a second line.");
+    CHECK(n[1].text == "Next.");
+}
+
+TEST_CASE("update: the release page link is built only from a version number") {
+    CHECK(ReleasePageUrl("0.35.0") == "https://github.com/Maxaubert/Wind/releases/tag/v0.35.0");
+    CHECK(ReleasePageUrl("v1.2.3") == "https://github.com/Maxaubert/Wind/releases/tag/v1.2.3");
+    CHECK(ReleasePageUrl("https://evil.example/").empty());
+    CHECK(ReleasePageUrl("0.35.0/../../x").empty());
+}

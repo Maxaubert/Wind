@@ -121,7 +121,10 @@ static std::string SessionPayload(const std::string& live) {
         // "live": both engines are up and any engine applies without a restart (no Restart button).
         if (running != "render" && running != "transform" && running != "live") running.clear();
     }
-    return std::string(g_openUpdate ? "\"openUpdate\":true," : "") + "\"values\":" + JsonObjectOf(wind::ReadIniValues(live)) +
+    // --update is used once: a recovered or reloaded page must not open the update panel again.
+    const bool openUpdate = g_openUpdate;
+    g_openUpdate = false;
+    return std::string(openUpdate ? "\"openUpdate\":true," : "") + "\"values\":" + JsonObjectOf(wind::ReadIniValues(live)) +
            (running.empty() ? std::string() : ",\"runningModel\":\"" + running + "\"");
 }
 static std::string UiPaletteOf(const std::string& live) {
@@ -393,6 +396,11 @@ static void HandleWebMessage(ICoreWebView2* wv, const std::wstring& jsonW) {
         OnSetConfig(wv, j);
     } else if (type == "window") {
         OnWindowAction(wv, j);
+    } else if (type == "openRelease") {
+        // A real update: the release page, where the installer is. The link is built here from the
+        // version number; the page cannot hand over a link of its own.
+        const std::string url = wind::ReleasePageUrl(JsonField(j, "version"));
+        if (!url.empty()) ShellExecuteW(nullptr, L"open", Widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (type == "checkUpdate") {
         if (HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, nullptr, 0, nullptr)) CloseHandle(t);
     } else if (type == "pickExe") {

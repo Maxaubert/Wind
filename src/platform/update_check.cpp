@@ -78,6 +78,63 @@ static bool StringField(const std::string& s, const std::string& key, std::strin
     return false;
 }
 
+static void SkipWs(const std::string& s, size_t& i) {
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+}
+// Moves i past one JSON value of any kind (strings may hold brackets and braces). False on bad data.
+static bool SkipValue(const std::string& s, size_t& i) {
+    SkipWs(s, i);
+    if (i >= s.size()) return false;
+    if (s[i] == '"') { std::string tmp; return ReadJsonString(s, i, tmp); }
+    if (s[i] == '{' || s[i] == '[') {
+        int depth = 0;
+        while (i < s.size()) {
+            const char c = s[i];
+            if (c == '"') { std::string tmp; if (!ReadJsonString(s, i, tmp)) return false; continue; }
+            if (c == '{' || c == '[') ++depth;
+            else if (c == '}' || c == ']') { if (--depth == 0) { ++i; return true; } }
+            ++i;
+        }
+        return false;
+    }
+    while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']') ++i;   // number, true, false, null
+    return true;
+}
+// The size of the asset named `name` in the top-level "assets" array: each asset object is read key by
+// key at its own level, so nested objects (uploader) and their URLs cannot be mistaken for it.
+static long long AssetSize(const std::string& s, const std::string& name) {
+    const size_t key = s.find("\"assets\"");
+    if (key == std::string::npos) return 0;
+    size_t i = s.find(':', key);
+    if (i == std::string::npos) return 0;
+    ++i; SkipWs(s, i);
+    if (i >= s.size() || s[i] != '[') return 0;
+    ++i;
+    for (;;) {
+        SkipWs(s, i);
+        if (i >= s.size() || s[i] != '{') return 0;   // the end of the array, or bad data
+        ++i;
+        std::string assetName; long long size = -1;
+        for (;;) {
+            SkipWs(s, i);
+            if (i < s.size() && s[i] == '}') { ++i; break; }
+            std::string k;
+            if (!ReadJsonString(s, i, k)) return 0;
+            SkipWs(s, i);
+            if (i >= s.size() || s[i] != ':') return 0;
+            ++i; SkipWs(s, i);
+            if (k == "name" && i < s.size() && s[i] == '"') { if (!ReadJsonString(s, i, assetName)) return 0; }
+            else if (k == "size") { size = std::atoll(s.c_str() + i); if (!SkipValue(s, i)) return 0; }
+            else if (!SkipValue(s, i)) return 0;
+            SkipWs(s, i);
+            if (i < s.size() && s[i] == ',') ++i;
+        }
+        if (assetName == name && size > 0) return size;
+        SkipWs(s, i);
+        if (i < s.size() && s[i] == ',') ++i;
+    }
+}
+
 ReleaseInfo ParseLatestRelease(const std::string& json) {
     ReleaseInfo r;
     std::string tag, body;
@@ -85,18 +142,7 @@ ReleaseInfo ParseLatestRelease(const std::string& json) {
     if (StringField(json, "tag_name", tag) && ParseVersion(tag, v))
         r.version = std::to_string(v[0]) + "." + std::to_string(v[1]) + "." + std::to_string(v[2]);
     if (StringField(json, "body", body)) r.whatsNew = WhatsNewSection(body);
-    // The installer asset with the stable name; its "size" follows in the same object.
-    const std::string want = "\"Wind-Setup-x64.exe\"";
-    size_t p = json.find(want);
-    if (p != std::string::npos) {
-        size_t end = json.find('}', p);
-        size_t s = json.find("\"size\"", p);
-        if (s == std::string::npos || (end != std::string::npos && s > end)) s = json.rfind("\"size\"", p);
-        if (s != std::string::npos) {
-            size_t i = json.find(':', s);
-            if (i != std::string::npos) r.installerBytes = std::atoll(json.c_str() + i + 1);
-        }
-    }
+    r.installerBytes = AssetSize(json, "Wind-Setup-x64.exe");   // the installer with the stable name
     return r;
 }
 
@@ -118,10 +164,20 @@ std::string WhatsNewSection(const std::string& body) {
 std::vector<UpdateNote> ParseNotes(const std::string& section) {
     std::vector<UpdateNote> out;
     size_t start = 0;
+    bool joinable = false;   // the last line was part of a kept top-level bullet
     while (start <= section.size()) {
         size_t nl = section.find('\n', start);
         std::string line = section.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
         start = nl == std::string::npos ? section.size() + 1 : nl + 1;
+        // A wrapped bullet goes on in indented lines: join them on. A nested "- " sub-point does not.
+        if (!line.empty() && line[0] == ' ') {
+            const size_t a = line.find_first_not_of(' ');
+            const bool sub = a != std::string::npos && line[a] == '-' && a + 1 < line.size() && line[a + 1] == ' ';
+            if (sub) joinable = false;
+            else if (joinable && a != std::string::npos) out.back().text += " " + line.substr(a);
+            continue;
+        }
+        joinable = false;
         if (line.size() < 3 || line[0] != '-' || line[1] != ' ') continue;   // top-level bullets only
         std::string text = line.substr(2);
         UpdateNote n{ "new", text };
@@ -134,9 +190,15 @@ std::vector<UpdateNote> ParseNotes(const std::string& section) {
                 if (!n.text.empty() && n.text[0] >= 'a' && n.text[0] <= 'z') n.text[0] = static_cast<char>(n.text[0] - 'a' + 'A');
             }
         }
-        if (!n.text.empty()) out.push_back(n);
+        if (!n.text.empty()) { out.push_back(n); joinable = true; }
     }
     return out;
+}
+
+std::string ReleasePageUrl(const std::string& version) {
+    int v[3];
+    if (!ParseVersion(version, v)) return {};
+    return "https://github.com/Maxaubert/Wind/releases/tag/v" + std::to_string(v[0]) + "." + std::to_string(v[1]) + "." + std::to_string(v[2]);
 }
 
 static std::string JsonStr(const std::string& s) {
