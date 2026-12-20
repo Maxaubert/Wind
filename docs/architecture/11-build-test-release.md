@@ -204,6 +204,10 @@ flowchart TD
   change to files that end up in an app needs a new version and its section. Docs, tests, tooling,
   workflows and npm package updates do not. `ui-shared/src` ships in both apps, so a new version of
   either one covers it.
+- Write each item as `- New: ...`, `- Faster: ...` or `- Fixed: ...`. The in-app update panel reads the
+  release page's What's new (`src/platform/update_check.*`): the prefix picks its icon (flame, bolt,
+  wrench; no prefix counts as new) and is dropped from the text. A wrapped item may go on in indented
+  lines; nested sub-points are left out of the panel.
 - Release notes come from `.github/release-notes.md`; the workflow fills `__WHATS_NEW__`, `__VERSION__`,
   `__SHA256__` and `__COMMIT__`. The trigger skips `*.md`, `docs/**` and `tools/testenv/**`, but takes
   back what ships with the installer (`LICENSE`, `THIRD-PARTY-NOTICES.md`), the release notes and
