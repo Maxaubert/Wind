@@ -19,6 +19,17 @@
 // opted-in user lands on the nearest band that works instead of silently at band 0.
 namespace wind {
 
+// GetWindowBand is undocumented (user32 exports it since Windows 8), so it is resolved once at
+// runtime; 0 = unknown, which callers treat like an ordinary window.
+inline int QueryWindowBand(HWND h) {
+    using PFN = BOOL(WINAPI*)(HWND, DWORD*);
+    static PFN fn = reinterpret_cast<PFN>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowBand"));
+    DWORD band = 0;
+    if (!h || !fn || !fn(h, &band)) return 0;
+    return static_cast<int>(band);
+}
+
 // ZBID_SYSTEM_TOOLS. Above normal app windows and the shell's immersive bands, but NOT above the
 // Snipping Tool capture overlay - which is why it is no longer the default.
 inline constexpr int kBandSystemTools = 16;

@@ -26,6 +26,8 @@ public:
     bool hasHigh() const { return hwndHigh_ != nullptr; }
     SpriteLayer layer() const { return layer_; }
     void setLayer(SpriteLayer l);
+    // Another program's visible UIAccess (band 2) window overlaps the sprite (#645).
+    bool underUiAccessWindow() const;
     // The band the window ACTUALLY got (the cascade can refuse the request; band_window logs it).
     int usedBand() const { return usedBand_; }
     // Legacy sprite session: repaint from the current system cursor when its handle changed.
@@ -66,6 +68,7 @@ private:
     HWND    hwnd_ = nullptr;           // the active window: hwndLow_ or hwndHigh_
     HCURSOR lastCursor_ = nullptr;     // the cursor handle the window was last painted from
     ShapeStatus lastVerdict_ = ShapeStatus::Hidden;
+    ArrowSettle arrowSettle_;          // holds a shape through short arrow flashes (#645)
     HICON   iconCopy_ = nullptr;
     int     natW_ = 0, natH_ = 0;      // icon's native size (DrawIconEx scales to nat * scale_)
     int     hotX_ = 0, hotY_ = 0;      // in FINAL (scaled) sprite pixels

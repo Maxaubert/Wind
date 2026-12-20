@@ -106,6 +106,7 @@ private:
     bool cursorBandAuto_ = false;                    // issue #269: band 16 unless the snip overlay is up
     HWND layerFg_ = nullptr;                         // foreground the layer verdict was read for
     int  layerFgBand_ = 0;                           // ...and its z-band
+    bool shellPanel_ = false;                        // ex.shellPanel of the last present (#645)
     void updateSpriteLayer();                        // pick the crosshair window for this tick (#269)
     bool ready_ = false;
     bool active_ = false;
@@ -156,11 +157,6 @@ private:
     // draw the real pointer magnified (the fallback when the cursor lens could not be built).
     // dwmCentreOn_: DWM owns the pan (DWMUpdated TRUE).
     bool nativePrimed_ = false;
-    // Shell panel (#492): the lens style is on for a Wind session's real pointer (panelLens_), or
-    // the public prime was written because no lens could be built (panelPrimed_).
-    bool panelLens_ = false;
-    bool panelPrimed_ = false;
-    void endPanelPointer();                          // lens style back off (sprite or teardown)
     bool dwmCentreOn_ = false;
     bool dwmCentreBroken_ = false;                   // the export is missing or refused: never retry, log once
     bool forceWrite_ = false;                        // a centring switch owes DWM one real write

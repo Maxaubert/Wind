@@ -20,7 +20,7 @@ public:
     TrackSnapshot snapshot() const { std::lock_guard<std::mutex> g(mu_); return snap_; }
     // A shell panel is open (#283, #492, #569): an input panel (emoji picker Win+., clipboard Win+V,
     // touch keyboard) or the taskbar keyboard layout menu (explorer's input switcher). See shell_panel.h.
-    // Watched always, independent of setActive: a Wind (sprite) session shows the real pointer then.
+    // Watched always, independent of setActive: a Wind (sprite) session moves its sprite to band 2 then (#645).
     bool shellPanelOpen() const { return panelOpen_.load(); }
 private:
     void run();
