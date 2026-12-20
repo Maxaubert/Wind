@@ -29,6 +29,7 @@
 #include "wind_launch.h"   // LaunchWindExe, session.keep: shared with the tray
 #include "flyout_palettes.h"   // the theme colours (generated): the window background
 #include <vector>
+#include <winioctl.h>
 #include "resource.h"
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -250,6 +251,27 @@ static void OnWindowAction(ICoreWebView2* wv, const std::string& j) {
         if (!LaunchWind()) { wind::ClearSessionKeep(); wv->PostWebMessageAsJson(L"{\"type\":\"restartFailed\"}"); }
     }
 }
+// A Store app's command (in %LOCALAPPDATA%\Microsoft\WindowsApps) is an app execution alias: an empty
+// file whose reparse data names the real exe, for example openai-skydive-taskbar.exe -> ...\Skydive.exe.
+// Rules match the running process, so a picked alias must become its target's name. Empty if not an alias.
+static std::wstring AliasTarget(const wchar_t* path) {
+    HANDLE f = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};
+    std::vector<BYTE> buf(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    DWORD got = 0;
+    const BOOL ok = DeviceIoControl(f, FSCTL_GET_REPARSE_POINT, nullptr, 0, buf.data(), DWORD(buf.size()), &got, nullptr);
+    CloseHandle(f);
+    constexpr DWORD kAppExecLink = 0x8000001B;   // IO_REPARSE_TAG_APPEXECLINK
+    if (!ok || got < 12 || *reinterpret_cast<const DWORD*>(buf.data()) != kAppExecLink) return {};
+    // Tag, length, reserved (8 bytes), a version (4), then NUL-ended strings: package, app id, target exe.
+    const wchar_t* w = reinterpret_cast<const wchar_t*>(buf.data() + 12);
+    const wchar_t* end = reinterpret_cast<const wchar_t*>(buf.data() + got);
+    for (int i = 0; i < 2 && w < end; ++i) w += wcsnlen(w, size_t(end - w)) + 1;
+    if (w >= end) return {};
+    const std::wstring target(w, wcsnlen(w, size_t(end - w)));
+    return target.empty() ? std::wstring() : std::wstring(PathFindFileNameW(target.c_str()));
+}
 static void OnPickExe(ICoreWebView2* wv) {
     // Browse in "Add a program": browse for a program and hand back just its FILE NAME.
     // The core matches on the bare exe name (SameExe), never a full path, so returning the
@@ -268,7 +290,8 @@ static void OnPickExe(ICoreWebView2* wv) {
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     std::string name;
     if (GetOpenFileNameW(&ofn)) {
-        const wchar_t* base = PathFindFileNameW(file);
+        const std::wstring alias = AliasTarget(file);
+        const wchar_t* base = alias.empty() ? PathFindFileNameW(file) : alias.c_str();
         if (base) name = Narrow(base);
     }
     wv->PostWebMessageAsJson(
@@ -300,6 +323,17 @@ static BOOL CALLBACK CollectProgram(HWND h, LPARAM out) {
 static void OnListPrograms(ICoreWebView2* wv) {
     std::vector<std::wstring> names;
     EnumWindows(CollectProgram, reinterpret_cast<LPARAM>(&names));
+    // Known programs that are easy to miss: they only show a window while in use. ChatGPT's Skydive
+    // (Ctrl+Shift+Space) watches the screen, so a Render rule for it is common. Offered whenever ChatGPT
+    // is installed (its alias exists), open or not.
+    wchar_t apps[MAX_PATH];
+    if (ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\openai-skydive-taskbar.exe", apps, MAX_PATH) &&
+        GetFileAttributesW(apps) != INVALID_FILE_ATTRIBUTES) {
+        const std::wstring sky = AliasTarget(apps).empty() ? L"Skydive.exe" : AliasTarget(apps);
+        bool have = false;
+        for (const auto& n : names) have = have || _wcsicmp(n.c_str(), sky.c_str()) == 0;
+        if (!have) names.push_back(sky);
+    }
     std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
     std::string list;
     for (const auto& n : names) list += (list.empty() ? "\"" : ",\"") + JsonEscape(Narrow(n)) + "\"";

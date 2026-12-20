@@ -9,11 +9,20 @@
   let { onPick = () => {}, onClose = () => {} } = $props();
   let programs = $state([]);
   onMount(async () => { programs = await listPrograms(); });
-  async function browse() { const exe = await pickExe(); if (exe) onPick(exe); }
+  // The panel stays open while the file picker is up, and after a cancel or a file that is not a program,
+  // so the list is still there to pick from.
+  let busy = $state(false), missed = $state(false);
+  async function browse() {
+    if (busy) return;
+    busy = true; missed = false;
+    const exe = await pickExe();
+    busy = false;
+    if (exe && /\.exe$/i.test(exe)) onPick(exe); else if (exe) missed = true;
+  }
 </script>
 
 <div class="back">
-  <div class="box" role="dialog" aria-modal="true" aria-labelledby="addp-t" use:dialog={{ onClose }}>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="addp-t" use:dialog={{ onClose: () => { if (!busy) onClose(); } }}>
     <h2 id="addp-t">Add a program</h2>
     {#if programs.length}
       <p>Open now</p>
@@ -21,6 +30,7 @@
         {#each programs as exe (exe)}<li><button type="button" class="prog" onclick={() => onPick(exe)}>{exe}</button></li>{/each}
       </ul>
     {/if}
+    {#if missed}<p class="miss" role="status">That file is not a program. Pick an .exe, or a program from the list.</p>{/if}
     <div class="btns">
       <button type="button" class="chip" onclick={onClose}>Cancel</button>
       <button type="button" class="chip" data-autofocus onclick={browse}>Browse...</button>
@@ -42,6 +52,7 @@
   .prog { width: 100%; padding: 9px 10px; text-align: left; border-radius: var(--srad); color: var(--fg); font: 13px var(--s);
           overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .prog:hover { background: var(--hover); }
+  .miss { margin: 12px 0 0; color: var(--fg2); }
   .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   .chip { height: 32px; padding: 0 16px; border-radius: var(--rp); background: var(--chip); border: 1px solid var(--chipb);
           color: var(--fg); font: 600 12.5px var(--s); }
