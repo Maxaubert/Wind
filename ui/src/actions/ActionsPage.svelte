@@ -36,8 +36,6 @@
   // --- One program's page
   const WHEN = { key: '__when', type: 'select', label: 'Use these settings', desc: 'Running also counts behind other windows',
                  options: ['front', 'running'], optionLabels: { front: 'While in front', running: 'While running' } };
-  const ON = { key: '__on', type: 'toggle', label: 'Active', desc: 'Turn off to use the normal settings' };
-  const REMOVE = { key: '__remove', type: 'button', label: 'Remove program', desc: 'Deletes its own settings', btn: 'Remove', action: 'remove' };
   const visible = (r) => !r.showIf || (r.showIf.ne !== undefined ? String(eff[r.showIf.key]) !== String(r.showIf.ne) : String(eff[r.showIf.key]) === String(r.showIf.eq));
 
   function store(row, patch) {
@@ -59,7 +57,6 @@
     put(open, withoutOwn(rule, row));
     announce(row.label + ' follows the normal setting again');
   }
-  const flip = (row, v) => put(open, Number(v) === 1 ? withOwn(rule, row, { [row.key]: 1 }, values) : withoutOwn(rule, row));
   async function back() {
     const i = open;
     await onOpen(-1);
@@ -67,21 +64,20 @@
     document.querySelectorAll('.tlist .open')[i]?.focus();
   }
   // 'live': a program's engine applies by itself, so its row never offers a restart.
-  const pageExtra = $derived({ ...extra, runningModel: 'live', onAction: () => onRemove(open) });
+  const pageExtra = $derived({ ...extra, runningModel: 'live' });
 </script>
 
 {#if rule}
   <button type="button" class="back" onclick={back}>{@html iconSvg('back', 16)}All programs</button>
   <Card>
     <SettingRow row={WHEN} value={rule.when} onChange={(v) => put(open, { ...rule, when: v })} />
-    <SettingRow row={ON} value={rule.on ? 1 : 0} onChange={(v) => put(open, { ...rule, on: Number(v) === 1 })} />
-    <SettingRow row={REMOVE} extra={pageExtra} />
   </Card>
   {#if rule.when === 'front'}
     <h2>This program only</h2>
     <Card>
       {#each programRows as r (r.key)}
-        <SettingRow row={r} value={rule.set[r.key] ?? 0} onChange={(v) => flip(r, v)} />
+        <SettingRow row={r} value={eff[r.key] ?? 0} onChange={(v) => store(r, { [r.key]: v })}
+                    onReset={isOwn(rule, r) ? () => reset(r) : undefined} />
       {/each}
     </Card>
   {/if}

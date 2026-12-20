@@ -77,6 +77,8 @@ test('a program page has every row of Hotkeys, Zoom and View, advanced ones too'
   for (const k of ['__zoomIn', '__pan', 'maxLevel', 'smoothZoomAccel', 'model', 'txNativeCursor', 'trackCaret', 'appMouseLocked', 'appShareKeys', 'appAnchor'])
     await expect(key(page, k), k).toBeVisible();
   await expect(page.getByRole('button', { name: /^Reset / })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Remove( program| a\.exe)?$/ })).toHaveCount(0);   // remove and on/off live in the list only
+  await expect(page.getByRole('switch', { name: 'Active' })).toHaveCount(0);
 });
 
 test('a changed row is the program\'s own, also when equal to the normal one, until reset', async ({ page }) => {
@@ -130,12 +132,18 @@ test('Smooth scaling asks first on a program page too', async ({ page }) => {
   expect(await actions(page)).toBe('a.exe:front:on:txSamplingMode=1');
 });
 
-test('the program switches store 1, or nothing', async ({ page }) => {
+test('the program switches show the reset icon too, on or off, until reset', async ({ page }) => {
   await openProgram(page, 'a.exe:front:on:', 'a.exe');
-  const sw = key(page, 'appAnchor').getByRole('switch');
+  const row = key(page, 'appMouseLocked'), sw = row.getByRole('switch');
+  await expect(row.locator('.rst')).toHaveCount(0);
   await sw.check({ force: true });
-  expect(await actions(page)).toBe('a.exe:front:on:appAnchor=1');
+  await expect(row.locator('.rst')).toBeVisible();
+  expect(await actions(page)).toBe('a.exe:front:on:appMouseLocked=1');
   await sw.uncheck({ force: true });
+  await expect(row.locator('.rst')).toBeVisible();
+  expect(await actions(page)).toBe('a.exe:front:on:appMouseLocked=0');
+  await row.getByRole('button', { name: 'Reset Mouse-locked game to the normal setting' }).click();
+  await expect(row.locator('.rst')).toHaveCount(0);
   expect(await actions(page)).toBe('a.exe:front:on:');
 });
 

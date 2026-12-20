@@ -11,7 +11,7 @@ const RULE_PAGES = ['hotkeys', 'zoom', 'view'];
 // The pages whose rows a program can have its own values for.
 export const ruleGroups = groups.filter((g) => RULE_PAGES.includes(g.id));
 
-// Switches that only exist per program, while it is in front. Off is the same as not stored.
+// Switches that only exist per program, while it is in front. Own and reset work as on every other row.
 export const programRows = [
   { key: 'appMouseLocked', type: 'toggle', label: 'Mouse-locked game', desc: 'For games that hold the pointer still' },
   { key: 'appShareKeys', type: 'toggle', label: 'Share zoom keys', desc: 'Zoom keys also reach this program' },
