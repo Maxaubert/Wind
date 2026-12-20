@@ -140,7 +140,6 @@
   // --- Actions --------------------------------------------------------------------------------
   const rules = $derived(parseActions(values.actions));
   let openRule = $state(-1);       // the program whose page is open, -1 = the list
-  let removing = $state(-1);       // the program the remove prompt is about, -1 = closed
   let adding = $state(false);      // the Add a program dialog
   const program = $derived(activeId === 'actions' ? rules[openRule] : undefined);
   const setRules = (r) => set('actions', writeActions(r));
@@ -157,9 +156,15 @@
     await select('actions');
     await showRule(i);
   }
-  async function removeProgram() {
-    const i = removing, name = rules[i].exe;
-    removing = -1;
+  // The hold-to-confirm button on the program's page is the confirmation. The rule is saved as gone at
+  // once; the list draws it one more time while its row folds away.
+  let leaving = $state(null);
+  let leavingTimer = 0;
+  async function removeProgram(i) {
+    const name = rules[i].exe;
+    clearTimeout(leavingTimer);
+    leaving = { index: i, rule: rules[i] };
+    leavingTimer = setTimeout(() => (leaving = null), 900);
     setRules(rules.filter((_, j) => j !== i));
     announce('Removed ' + name);
     await showRule(-1);
@@ -245,7 +250,7 @@
       {#if group.custom === 'tray'}
         <ItemListsPage {values} onChange={change} {announce} model={trayModel} where="in the tray" />
       {:else if group.custom === 'actions'}
-        <ActionsPage {rules} {values} open={openRule} onRules={setRules} onOpen={showRule} onRemove={(i) => (removing = i)}
+        <ActionsPage {rules} {values} open={openRule} onRules={setRules} onOpen={showRule} onRemove={removeProgram} {leaving}
                      {guard} {announce} {extra} />
       {/if}
       {/if}
@@ -268,12 +273,7 @@
                       { label: 'Use Smooth', kind: 'primary', onClick: acceptHighRes }]} />
   {/if}
   {#if adding}<AddProgram onPick={addProgram} onClose={() => (adding = false)} />{/if}
-  {#if removing >= 0}
-    <Prompt id="arm" title="Remove program" text={'Remove "' + rules[removing]?.exe + '" and its own settings? This cannot be undone.'}
-            onEsc={() => (removing = -1)}
-            buttons={[{ label: 'Cancel', onClick: () => (removing = -1) },
-                      { label: 'Remove', kind: 'danger', onClick: removeProgram }]} />
-  {/if}
+
   {#if restartError}
     <Prompt id="rst" title="Couldn't restart Wind"
             text="Wind.exe could not be launched. The magnifier is still running with the previous engine."

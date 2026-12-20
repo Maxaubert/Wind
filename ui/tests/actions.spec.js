@@ -121,7 +121,7 @@ test('a program page has every row of Hotkeys, Zoom and View, advanced ones too'
   for (const k of ['__zoomIn', '__pan', 'maxLevel', 'smoothZoomAccel', 'model', 'txNativeCursor', 'trackCaret', 'appMouseLocked', 'appShareKeys', 'appAnchor'])
     await expect(key(page, k), k).toBeVisible();
   await expect(page.getByRole('button', { name: /^Reset / })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /^Remove( program| a\.exe)?$/ })).toHaveCount(0);   // remove and on/off live in the list only
+  await expect(page.getByRole('button', { name: 'Hold to remove a.exe' })).toBeVisible();   // remove is here, on/off only in the list
   await expect(page.getByRole('switch', { name: 'Active' })).toHaveCount(0);
 });
 
@@ -191,33 +191,94 @@ test('the program switches show the reset icon too, on or off, until reset', asy
   expect(await actions(page)).toBe('a.exe:front:on:');
 });
 
-test('the list: the switch and the trash do not open the page, remove asks first', async ({ page }) => {
+test('the list: a header, the switch does not open the page, no remove in the list', async ({ page }) => {
   await open(page, 'a.exe:front:on:maxLevel=5|b.exe:running:on:');
   const rows = page.locator('.tlist .trow');
   await expect(rows.locator('.d')).toHaveText(['In front, 1 own setting', 'Running, no own settings yet']);
   await rows.first().getByRole('switch').uncheck({ force: true });
   await expect(page.locator('h1')).toHaveText('Actions');
   expect(await actions(page)).toBe('a.exe:front:off:maxLevel=5|b.exe:running:on:');
-  await page.getByRole('button', { name: 'Remove b.exe' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-  await expect(rows).toHaveCount(2);
-  await page.getByRole('button', { name: 'Remove b.exe' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
-  await expect(rows).toHaveCount(1);
-  expect(await actions(page)).toBe('a.exe:front:off:maxLevel=5');
+  await expect(page.locator('main h2')).toHaveText(['Programs']);
+  await expect(page.getByRole('button', { name: /^Remove/ })).toHaveCount(0);
 });
 
-test('the list by keyboard: Enter opens, Space on the switch and trash acts there only, the grip reorders', async ({ page }) => {
+test('the info card: a click shows only the program\'s own settings, by name and value, and closes again', async ({ page }) => {
+  await open(page, 'a.exe:front:on:maxLevel=5,model=render,appMouseLocked=1|b.exe:running:on:');
+  const ia = page.getByRole('button', { name: 'Own settings of a.exe' });
+  await expect(ia).toHaveAttribute('aria-expanded', 'false');
+  await ia.hover();
+  await expect(page.locator('#info-card')).toHaveCount(0);            // not on hover
+  await ia.click();
+  const card = page.locator('#info-card');
+  await expect(ia).toHaveAttribute('aria-expanded', 'true');
+  await expect(card.locator('li span')).toHaveText(['Mouse-locked game', 'Max zoom', 'Engine']);
+  await expect(card.locator('li b').first()).toHaveText('On');
+  await expect(page.locator('h1')).toHaveText('Actions');              // the page did not open
+  // centred on its icon
+  const b = await ia.boundingBox(), c = await card.boundingBox();
+  expect(Math.abs((c.y + c.height / 2) - (b.y + b.height / 2))).toBeLessThan(2);
+  await ia.click();
+  await expect(card).toHaveCount(0);
+  await page.getByRole('button', { name: 'Own settings of b.exe' }).click();
+  await expect(card).toContainText('None yet');
+  await page.keyboard.press('Escape');
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Own settings of b.exe' })).toBeFocused();
+});
+
+test('the info card: many own settings scroll inside it and it stays in the window', async ({ page }) => {
+  const many = ['maxLevel=5', 'model=render', 'appMouseLocked=1', 'appShareKeys=1', 'appAnchor=1', 'trackCaret=0', 'trackFocus=1',
+                'smoothZoomAccel=1', 'txNativeCursor=0', 'zoomInVk=33', 'zoomOutVk=34', 'trackAlign=1', 'trackJava=0'].join(',');
+  await open(page, 'a.exe:front:on:|b.exe:front:on:|c.exe:front:on:|d.exe:front:on:' + many);
+  await page.getByRole('button', { name: 'Own settings of d.exe' }).click();
+  const card = page.locator('#info-card');
+  expect(await card.locator('li').count()).toBeGreaterThan(9);
+  await expect(card.locator('.n')).toBeVisible();
+  const ul = await card.locator('ul').evaluate((u) => [u.scrollHeight, u.clientHeight]);
+  expect(ul[0]).toBeGreaterThan(ul[1]);
+  const c = await card.boundingBox(), vh = page.viewportSize().height;
+  expect(c.y).toBeGreaterThanOrEqual(0);
+  expect(c.y + c.height).toBeLessThanOrEqual(vh);
+});
+
+test('remove: a short press does nothing, holding until full removes the program', async ({ page }) => {
+  await open(page, 'a.exe:front:on:maxLevel=5|b.exe:running:on:');
+  await page.getByRole('button', { name: /^Settings for b\.exe/ }).click();
+  const hold = page.getByRole('button', { name: 'Hold to remove b.exe' });
+  const box = await hold.boundingBox();
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down(); await page.waitForTimeout(300); await page.mouse.up();
+  await page.waitForTimeout(600);
+  await expect(page.locator('h1')).toHaveText('b.exe');
+  expect(await actions(page)).toBe('a.exe:front:on:maxLevel=5|b.exe:running:on:');
+  await page.mouse.down();
+  await expect(hold).toHaveClass(/done/, { timeout: 3000 });           // the success state shows first
+  await page.mouse.up();
+  await expect(page.locator('h1')).toHaveText('Actions');
+  expect(await actions(page)).toBe('a.exe:front:on:maxLevel=5');
+  await expect(page.locator('.tlist .trow')).toHaveCount(1);           // the folded row is dropped after its animation
+});
+
+test('remove by keyboard: hold Space', async ({ page }) => {
+  await open(page, 'a.exe:front:on:');
+  await page.getByRole('button', { name: /^Settings for a\.exe/ }).click();
+  await page.getByRole('button', { name: 'Hold to remove a.exe' }).focus();
+  await page.keyboard.down(' ');
+  await expect.poll(() => actions(page)).toBe('');
+  await page.keyboard.up(' ');
+});
+
+test('the list by keyboard: Enter opens, Space on the switch acts there only, Space on the info icon shows the card, the grip reorders', async ({ page }) => {
   await open(page, 'a.exe:front:on:|b.exe:front:on:');
   await page.getByRole('switch', { name: 'Use the settings for a.exe' }).focus();
   await page.keyboard.press('Space');
   expect(await actions(page)).toBe('a.exe:front:off:|b.exe:front:on:');
-  await page.getByRole('button', { name: 'Remove a.exe' }).focus();
+  await page.getByRole('button', { name: 'Own settings of a.exe' }).focus();
   await page.keyboard.press('Space');
-  await expect(page.getByRole('dialog', { name: 'Remove program' })).toBeVisible();
+  await expect(page.locator('#info-card')).toBeVisible();
+  await expect(page.locator('h1')).toHaveText('Actions');
   await page.keyboard.press('Escape');
   await expect(page.locator('.trow.picked')).toHaveCount(0);
-  await expect(page.locator('h1')).toHaveText('Actions');
   await page.getByRole('button', { name: /^Reorder b\.exe/ }).focus();
   for (const k of ['Space', 'ArrowUp', 'Space']) await page.keyboard.press(k);
   await expect.poll(() => actions(page)).toBe('b.exe:front:on:|a.exe:front:off:');

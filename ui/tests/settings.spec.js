@@ -49,7 +49,7 @@ test('Settings opens on Hotkeys; the sidebar is four pages, a divider, then thre
   await expect(page.locator('h1')).toHaveText('Hotkeys');
   await expect(page.locator('.side .it.sel')).toContainText('Hotkeys');
   await expect(page.locator('.side nav:not(.bottom) .it')).toHaveText([/Hotkeys/, /Zoom/, /View/]);
-  await expect(page.locator('.side nav.bottom .it')).toHaveText([/Preferences/, /Actions/, /Tray menu/, /About/]);
+  await expect(page.locator('.side nav.bottom .it')).toHaveText([/Actions/, /Tray menu/, /Preferences/, /About/]);
   await expect(page.locator('.side .lbl')).toHaveCount(0);
   await expect(page.locator('.side .it[data-g="advanced"]')).toHaveCount(0);   // no Advanced tab
   for (const [g, title] of [['zoom', 'Zoom'], ['view', 'View'], ['prefs', 'Preferences'], ['actions', 'Actions'],

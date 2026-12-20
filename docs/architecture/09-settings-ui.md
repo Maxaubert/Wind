@@ -80,7 +80,7 @@ after the name: Transform scaling is tagged Experimental). The Engine card's two
 follow the engine: Transform scaling (`txSamplingMode`) unless it is Render, Render scaling
 (`renderScaling`: Nearest, xBR, NVIDIA Image Scaling) unless it is Transform. The Engine row offers
 Transform and Render (Auto was removed in #508) and is a plain row, not an advanced one. The groups: Hotkeys, Zoom,
-View, then below a divider Preferences (with the Screen light card), Actions, Tray menu and About. Each group has a label, an
+View, then below a divider Actions, Tray menu, Preferences (with the Screen light card) and About. Each group has a label, an
 icon, a banner description and cards of rows; each row names its ini key, type, label, description
 and default. `Settings.svelte` is the shell (title bar, sidebar, banner, search), and
 `controls/SettingRow.svelte` renders every row by type:
@@ -150,8 +150,16 @@ sequenceDiagram
 `ui/src/actions/` draws the list of programs and one program's page; the rules themselves are in
 [08](08-config.md#actions-settings-per-program).
 
-- **The list** reuses the tray's `DragList.svelte`. Each row: name, when it applies, the number of own
-  settings, remove (with a prompt) and an on/off switch.
+- **The list** reuses the tray's `DragList.svelte`, under the header Programs. Each row: name, when it
+  applies, the number of own settings, an info icon and an on/off switch. The on/off switch exists only
+  here.
+- **The info card** (`InfoCard.svelte`) opens on a click on the info icon, never on hover, and lists only
+  the program's own settings by name and value (`ownList`). Card and arrow are one SVG outline,
+  centred on the icon and kept inside the window; a long list scrolls inside the card.
+- **Remove** sits on the program's page under "Use these settings", as `HoldButton.svelte`: it fills while
+  held (mouse, Space or Enter) and acts only when full, after a short success state. There is no prompt.
+  The rule is saved as removed at once; the list draws it one more time while its row folds away
+  (`leaving` in `Settings.svelte`).
 - **Add a program** (`AddProgram.svelte`) lists the open programs (`listPrograms`) and has Browse. A
   program that already has an in-front rule opens instead of being added twice.
 - **A program's page** shows every row of Hotkeys, Zoom and View, advanced rows too, with the same

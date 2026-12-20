@@ -86,7 +86,7 @@ test('model: more than four enabled sliders read the first four as on, toggles a
 test('tab: below the sidebar divider, banner, performance card and both lists', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.side .lbl')).toHaveCount(0);   // no group labels
-  await expect(page.locator('.side nav.bottom .it')).toHaveText([/Preferences/, /Actions/, /Tray menu/, /About/]);
+  await expect(page.locator('.side nav.bottom .it')).toHaveText([/Actions/, /Tray menu/, /Preferences/, /About/]);
   await expect(page.locator('.side nav:not(.bottom) .it[data-g="tray"]')).toHaveCount(0);
   await page.locator('.side .it[data-g="tray"]').click();
   await expect(page.locator('h1')).toHaveText('Tray menu');

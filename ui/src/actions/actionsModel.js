@@ -6,6 +6,7 @@
 // A setting is the program's own when the rule stores it, whatever its value; every other setting follows
 // the global one, also when that changes later. No DOM, no bridge.
 import { groups, bindKeys } from '../settings-schema.js';
+import { unitsOf } from '../lib/bindings.js';
 
 const RULE_PAGES = ['hotkeys', 'zoom', 'view'];
 // The pages whose rows a program can have its own values for.
@@ -43,6 +44,26 @@ export const isOwn = (rule, row) => keysOf(row).some((k) => k in rule.set);
 export const ownCount = (rule) =>
   [...ruleGroups.flatMap((g) => g.cards.flatMap((c) => c.rows)), ...(rule.when === 'front' ? programRows : [])]
     .filter((r) => isOwn(rule, r)).length;
+
+// The program's own settings as { label, value } text, in page order, for the info card. `values` are the
+// global ones; the rule's own values go on top.
+export function ownList(rule, values) {
+  const eff = { ...values, ...rule.set };
+  const rows = [...(rule.when === 'front' ? programRows : []), ...ruleGroups.flatMap((g) => g.cards.flatMap((c) => c.rows))];
+  return rows.filter((r) => isOwn(rule, r)).map((r) => ({ label: r.label, value: valueText(r, eff) }));
+}
+function valueText(row, v) {
+  const x = v[row.key];
+  if (row.type === 'keybind') {
+    let units = [];
+    try { units = unitsOf(row, v); } catch { /* a row with its own layout (pan) */ }
+    return units.length ? units.map((u) => u.caps.join(' + ')).join(', ') : (row.key === '__pan' ? 'Own keys' : 'None');
+  }
+  if (row.type === 'toggle') return String(x) === '1' ? 'On' : 'Off';
+  if (row.optionLabels) return row.optionLabels[x] ?? String(x);
+  if (row.type === 'slider') return String(x) + (row.unit || '');
+  return String(x ?? '');
+}
 
 // The rule with `patch` stored for `row`; the row's other keys keep the value they have now.
 export function withOwn(rule, row, patch, values) {

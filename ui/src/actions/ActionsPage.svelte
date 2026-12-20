@@ -11,8 +11,11 @@
   import Toggle from '$shared/controls/Toggle.svelte';
   import DragList from '$shared/tray/DragList.svelte';
   import SettingRow from '../controls/SettingRow.svelte';
-  import { ruleGroups, programRows, isOwn, ownCount, withOwn, withoutOwn } from './actionsModel.js';
-  let { rules = [], values = {}, open = -1, onRules = () => {}, onOpen = () => {}, onRemove = () => {},
+  import HoldButton from '../controls/HoldButton.svelte';
+  import InfoCard from './InfoCard.svelte';
+  import { ruleGroups, programRows, isOwn, ownCount, ownList, withOwn, withoutOwn } from './actionsModel.js';
+  // leaving: a program just removed ({ index, rule }), drawn once more at its place while its row folds away.
+  let { rules = [], values = {}, open = -1, onRules = () => {}, onOpen = () => {}, onRemove = () => {}, leaving = null,
         guard = (_k, _v, _values, apply) => apply(), announce = () => {}, extra = {} } = $props();
 
   const rule = $derived(rules[open]);
@@ -22,11 +25,13 @@
   // --- The list. Ids stay with their rule when the order changes.
   const items = $derived.by(() => {
     const seen = new Map();
-    return rules.map((r, index) => {
+    const out = rules.map((r, index) => {
       const base = r.exe.toLowerCase() + ':' + r.when, n = seen.get(base) || 0;
       seen.set(base, n + 1);
       return { key: n ? base + '#' + n : base, name: r.exe, rule: r, index };
     });
+    if (leaving) out.splice(leaving.index, 0, { key: '__leaving', name: leaving.rule.exe, rule: leaving.rule, index: -1, gone: true });
+    return out;
   });
   const summary = (r) => {
     const n = ownCount(r);
@@ -63,6 +68,10 @@
     await tick();
     document.querySelectorAll('.tlist .open')[i]?.focus();
   }
+  // The info card: one open at a time, toggled by its icon.
+  let infoKey = $state(null), infoAnchor = $state(null);
+  const infoItem = $derived(items.find((i) => i.key === infoKey));
+  function toggleInfo(it, el) { if (infoKey === it.key) infoKey = null; else { infoKey = it.key; infoAnchor = el; } }
   // 'live': a program's engine applies by itself, so its row never offers a restart.
   const pageExtra = $derived({ ...extra, runningModel: 'live' });
 </script>
@@ -71,6 +80,10 @@
   <button type="button" class="back" onclick={back}>{@html iconSvg('back', 16)}All programs</button>
   <Card>
     <SettingRow row={WHEN} value={rule.when} onChange={(v) => put(open, { ...rule, when: v })} />
+    <div class="row rm">
+      <div><div class="label">Remove program</div><div class="desc">Its own settings are deleted</div></div>
+      <HoldButton label="Hold to remove" doneLabel="Removed" ariaLabel={'Hold to remove ' + rule.exe} onConfirm={() => onRemove(open)} />
+    </div>
   </Card>
   {#if rule.when === 'front'}
     <h2>This program only</h2>
@@ -97,8 +110,8 @@
       {/if}
     {/each}
   {/each}
-{:else if rules.length}
-  <p class="hint">A program in front wins over one that is only running. After that, the highest in the list wins. Drag to reorder.</p>
+{:else if items.length}
+  <h2>Programs</h2>
   <DragList {items} label="Programs" {announce} onRowClick={(it) => onOpen(it.index)}
             onReorder={(keys) => onRules(keys.map((k) => items.find((i) => i.key === k).rule))}>
     {#snippet row(it)}
@@ -111,15 +124,24 @@
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="chk" onclick={(e) => e.stopPropagation()}>
         <span class="sr-only" id={'act-' + it.index}>Use the settings for {it.name}</span>
-        <button type="button" class="del" aria-label={'Remove ' + it.name} onclick={() => onRemove(it.index)}>{@html iconSvg('trash', 16)}</button>
+        {#if it.gone}<span class="gone" aria-hidden="true"></span>{/if}
+        <button type="button" class="del" class:on={infoKey === it.key} aria-label={'Own settings of ' + it.name}
+                aria-expanded={infoKey === it.key} aria-controls={infoKey === it.key ? 'info-card' : undefined}
+                onclick={(e) => toggleInfo(it, e.currentTarget)}>{@html iconSvg('info', 16)}</button>
         <Toggle value={it.rule.on ? 1 : 0} labelledby={'act-' + it.index}
                 onChange={(v) => put(it.index, { ...it.rule, on: Number(v) === 1 })} />
       </div>
     {/snippet}
   </DragList>
+  {#if infoItem}
+    <InfoCard id="info-card" anchor={infoAnchor} items={ownList(infoItem.rule, values)} onClose={() => (infoKey = null)} />
+  {/if}
 {/if}
 
 <style>
+  .rm { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 24px; min-height: 62px; padding: 8px 18px; }
+  .rm .label { font: 500 13.5px var(--s); color: var(--fg); }
+  .rm .desc { margin-top: 1px; font: 12.5px var(--s); color: var(--fg3); }
   .hint { margin: 18px 2px 10px; font: 12.5px var(--s); color: var(--fg3); text-wrap: pretty; }
   h2 { margin: 34px 0 0 2px; font: 600 18px var(--s); color: var(--fg); }
   h2 + :global(.card) { margin-top: 12px; }
@@ -135,7 +157,15 @@
   .d { margin-top: 1px; font: 12.5px var(--s); color: var(--fg3); }
   .chk { position: relative; display: flex; align-items: center; gap: 12px; cursor: default; }
   .del { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--srad); color: var(--fg3); }
-  .del:hover { background: var(--hover); color: var(--fg); }
+  .del:hover, .del.on { background: var(--hover); color: var(--fg); }
+  /* A removed program's row slides out and folds shut, then the page drops it. */
+  :global(.trow:has(.gone)) { pointer-events: none; overflow: hidden; animation: fold .45s .2s cubic-bezier(.4, 0, .2, 1) forwards; }
+  @keyframes fold {
+    0% { opacity: 1; max-height: 80px; }
+    40% { opacity: 0; transform: translateX(24px); max-height: 80px; }
+    100% { opacity: 0; transform: translateX(24px); max-height: 0; min-height: 0; padding-top: 0; padding-bottom: 0; border-top-width: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) { :global(.trow:has(.gone)) { display: none; } }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
              clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 </style>

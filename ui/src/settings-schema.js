@@ -125,6 +125,26 @@ export const groups = [
       ] },
     ] },
 
+  // Actions: programs with their own settings. The list and each program's page are drawn by
+  // src/actions/ActionsPage.svelte (custom: 'actions'); this row adds a program, also from search.
+  { id: 'actions', label: 'Actions', icon: 'actions', custom: 'actions', bottom: true,
+    desc: 'Settings that change while a program is open',
+    cards: [
+      { caption: '', rows: [
+        { key: '__addProgram', type: 'button', label: 'Add a program', keywords: ['action', 'actions', 'app', 'application', 'per app', 'per program', 'game', 'exe', 'rule', 'automatic', 'switch', 'profile', 'preset', 'exception', 'exclude', 'in front', 'running', 'mouse locked', 'share keys'], desc: 'Give a program its own settings', btn: 'Add', action: 'addProgram' },
+      ] },
+    ] },
+
+  // Tray menu (#313): the Performance switch is an ordinary row; the two item lists are drawn by
+  // ui-shared/src/tray/ItemListsPage.svelte (custom: 'tray'). All five tray keys are UI-only.
+  { id: 'tray', label: 'Tray menu', icon: 'tray', custom: 'tray', bottom: true,
+    desc: 'What the tray menu shows and in what order',
+    cards: [
+      { caption: '', rows: [
+        { key: 'trayPerf', type: 'toggle', label: 'Performance in the tray', keywords: ['tray', 'menu', 'fps', 'frame time', 'graph', 'stats', 'statistics', 'zoom level', 'monitor', 'flyout', 'notification area', 'system tray', 'show', 'hide'], desc: 'Shows live zoom and frame stats', def: 1 },
+      ] },
+    ] },
+
   { id: 'prefs', label: 'Preferences', icon: 'general', bottom: true,
     desc: 'Appearance and everyday options',
     cards: [
@@ -149,26 +169,6 @@ export const groups = [
         { key: 'diagnostics', type: 'toggle', label: 'Frame time logging', keywords: ['log', 'logging', 'fps', 'performance', 'diagnostics', 'debug', 'stutter', 'profiling', 'telemetry', 'trace', 'measure', 'benchmark', 'file'], desc: 'Writes frame times to a log file', def: 0 },
         { key: '__diagnostics', type: 'button', label: 'Export diagnostics', keywords: ['report', 'support', 'help', 'log', 'logs', 'zip', 'bug', 'troubleshoot', 'problem', 'debug', 'crash', 'save report', 'share'], desc: 'Saves a report to share when asking for help', btn: 'Export', action: 'exportDiagnostics' },
         { key: '__openIni', type: 'button', label: 'Open settings file', keywords: ['ini', 'magnifier.ini', 'edit', 'config', 'text editor', 'notepad', 'manual', 'raw', 'configuration', 'file'], desc: 'Opens the settings file in a text editor', btn: 'Open', action: 'openIni' },
-      ] },
-    ] },
-
-  // Actions: programs with their own settings. The list and each program's page are drawn by
-  // src/actions/ActionsPage.svelte (custom: 'actions'); this row adds a program, also from search.
-  { id: 'actions', label: 'Actions', icon: 'actions', custom: 'actions', bottom: true,
-    desc: 'Settings that change while a program is open',
-    cards: [
-      { caption: '', rows: [
-        { key: '__addProgram', type: 'button', label: 'Add a program', keywords: ['action', 'actions', 'app', 'application', 'per app', 'per program', 'game', 'exe', 'rule', 'automatic', 'switch', 'profile', 'preset', 'exception', 'exclude', 'in front', 'running', 'mouse locked', 'share keys'], desc: 'Give a program its own settings', btn: 'Add', action: 'addProgram' },
-      ] },
-    ] },
-
-  // Tray menu (#313): the Performance switch is an ordinary row; the two item lists are drawn by
-  // ui-shared/src/tray/ItemListsPage.svelte (custom: 'tray'). All five tray keys are UI-only.
-  { id: 'tray', label: 'Tray menu', icon: 'tray', custom: 'tray', bottom: true,
-    desc: 'What the tray menu shows and in what order',
-    cards: [
-      { caption: '', rows: [
-        { key: 'trayPerf', type: 'toggle', label: 'Performance in the tray', keywords: ['tray', 'menu', 'fps', 'frame time', 'graph', 'stats', 'statistics', 'zoom level', 'monitor', 'flyout', 'notification area', 'system tray', 'show', 'hide'], desc: 'Shows live zoom and frame stats', def: 1 },
       ] },
     ] },
 

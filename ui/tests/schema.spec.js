@@ -29,8 +29,8 @@ const OLD_BIND_KEYS = [
 const NEW_KEYS = ['renderScaling', 'txNativeCursor', 'uiPalette', '__addProgram', '__diagnostics', '__openIni', 'trayPerf', 'trayPinned', 'showAdvanced', 'trackJava', 'wheelZoomSpeed', 'colorSatPct', '__fixedView'];
 
 test('group ids, order and shape follow the spec', () => {
-  expect(groups.map((g) => g.id)).toEqual(['hotkeys', 'zoom', 'view', 'prefs', 'actions', 'tray', 'about']);
-  expect(groups.filter((g) => g.bottom).map((g) => g.id)).toEqual(['prefs', 'actions', 'tray', 'about']);   // below the divider
+  expect(groups.map((g) => g.id)).toEqual(['hotkeys', 'zoom', 'view', 'actions', 'tray', 'prefs', 'about']);
+  expect(groups.filter((g) => g.bottom).map((g) => g.id)).toEqual(['actions', 'tray', 'prefs', 'about']);   // below the divider
   for (const g of groups) {
     expect(typeof g.label).toBe('string');
     expect(typeof g.icon).toBe('string');

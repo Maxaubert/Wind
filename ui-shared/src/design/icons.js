@@ -37,6 +37,7 @@ const paths = {
   back: '<path d="M10 3L5 8l5 5"/>',
   reset: '<path d="M3 2.5v3.5h3.5"/><path d="M3.2 6A5.25 5.25 0 1 1 2.75 8.5"/>',
   // A tick and the delete can.
+  info: '<circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/>',
   check: '<path d="M3 8.5l3.25 3.25L13 4.75"/>',
   trash: '<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.75 9.5h6.5L12 4M6.75 6.5v4.5M9.25 6.5v4.5"/>',
 };
