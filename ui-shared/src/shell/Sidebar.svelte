@@ -5,8 +5,9 @@
   // groups: the pages above the divider, bottom: the pages below it ([{ id, label, icon }]). `version` shows beside the row with id 'about'.
   // searchHint: the shortcut drawn in the search box ('Ctrl F' on Windows, the Cmd glyph on the Mac).
   // trafficLights: the Mac window has no title bar row; keep the top-left corner free for the native traffic lights.
+  // footer: optional content pinned to the bottom of the sidebar (Windows: the update button).
   let { groups = [], bottom = [], active = '', version = '', query = '', searchHint = 'Ctrl F', trafficLights = false,
-        onSelect = () => {}, onSearch = () => {} } = $props();
+        onSelect = () => {}, onSearch = () => {}, footer = undefined } = $props();
 </script>
 
 {#snippet row(g)}
@@ -30,6 +31,7 @@
   <nav class="bottom" aria-label="More">
     {#each bottom as g (g.id)}{@render row(g)}{/each}
   </nav>
+  {#if footer}<div class="foot">{@render footer()}</div>{/if}
 </aside>
 
 <style>
@@ -52,6 +54,7 @@
   .it.sel { background: var(--sel); color: var(--selfg); }
   .n { margin-left: auto; font: 400 10.5px var(--m); color: var(--fg3); }   /* right-aligned to the row padding, as in the mockup */
   /* A thin divider, no labels; the bottom group sits right under the list, not pinned to the window bottom. */
+  .foot { margin-top: auto; padding-top: 12px; }
   .bottom { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line2); }
   /* Narrow window: search on its own row, then the pages as a wrapped strip above the content. */
   @media (max-width: 700px) {

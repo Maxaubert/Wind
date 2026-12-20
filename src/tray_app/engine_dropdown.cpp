@@ -5,19 +5,15 @@
 //
 // A pick writes `model`. A Wind with both engines up (running.model "live") applies it on the config
 // reload, nothing else happens. One with a single engine left reads `model` once at launch, so then
-// the pick also restarts the Wind core, with no prompt. It is a SESSION change exactly like the Settings "Engine" row followed by its
-// Restart Wind button: only the live ini is written (the active profile is not touched, so the
-// Settings Save capsule shows it as unsaved), and session.keep is dropped first so the restarted
-// Wind keeps that unsaved session instead of resetting the live ini to the profile
-// (ResetSessionToProfile). The restart is the same one the tray's profile switch and Settings use:
-// launching Wind.exe again makes the new instance evict the running one through its
-// single-instance handshake, and Wind then starts a fresh tray.
+// the pick also restarts the Wind core, with no prompt: launching Wind.exe again makes the new instance
+// evict the running one through its single-instance handshake, and Wind then starts a fresh tray.
+// session.keep is written first, so the screen colour survives that restart.
 #include "tray_app.h"
 #include "flyout_tools.h"
 #include "logging.h"
 #include "config_path.h"
-#include "profiles_io.h"
-#include "profile_switch.h"   // WriteSessionKeep, LaunchWindExe, RevertModelAfterFailedRelaunch
+#include "ini_io.h"
+#include "wind_launch.h"   // WriteSessionKeep, LaunchWindExe, RevertModelAfterFailedRelaunch
 #include "tray_items.h"     // IniValues
 #include "ini_edit.h"
 #include <string>
@@ -59,12 +55,11 @@ bool SetMainEngine(const std::wstring& ini, int picked, const std::map<std::stri
     wind::Log(wind::LogLevel::Info, "tray", "engine pick: model %s -> %s (restarting Wind)",
               oldModel.empty() ? "(unset)" : oldModel.c_str(), value);
 
-    wind::WriteSessionKeep();    // our own restart: the unsaved session (this very change) must survive it
+    wind::WriteSessionKeep();    // our own restart: keep the screen colour
     const INT_PTR rc = wind::LaunchWindExe();
     if (rc > 32) return true;
 
-    // Keep "ini model == running model" (the same rule as the Settings restartFailed path and the
-    // profile switch): put the old value back and drop the marker.
+    // Keep "ini model == running model" (the same rule as the Settings restartFailed path): put the old value back and drop the marker.
     wind::Log(wind::LogLevel::Warn, "tray", "engine pick: relaunch FAILED (rc=%lld); reverting model",
               static_cast<long long>(rc));
     wind::RevertModelAfterFailedRelaunch(ini, oldModel, nullptr);

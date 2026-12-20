@@ -31,7 +31,7 @@ struct Field { const char* key; std::string (*get)(const Config&); };
 // bilinear migration -> renderScaling) shows up too.
 #define F(name) Field{ #name, [](const Config& c) { return Num(c.name); } }
 const Field kAll[] = {
-    F(transformExclude), F(renderExclude), F(noSwallowApps), F(lockApps),
+    F(transformExclude), F(renderExclude), F(appShareKeys), F(appMouseLocked), F(appAnchor), F(actions),
     F(engineGame), F(engineAcrylic), F(engineDesktop), F(engineOther),
     F(zoomInButton), F(zoomOutButton), F(zoomInButton2), F(zoomOutButton2),
     F(recenterVk), F(cursorLockVk), F(recenterMods), F(cursorLockMods),

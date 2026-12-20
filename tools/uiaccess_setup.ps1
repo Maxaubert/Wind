@@ -16,8 +16,7 @@ $log = Join-Path $PSScriptRoot 'uiaccess_setup.log'
 function Stop-WindHere {
     $sid = (Get-Process -Id $PID).SessionId
     $mine = { param($names) @(Get-Process $names -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sid) }
-    # WindConfig first and by force, as setup does: it holds no OS state, and a close with unsaved
-    # settings would open a confirm dialog.
+    # WindConfig first and by force, as setup does: it holds no OS state and saves every change at once.
     & $mine 'WindConfig' | Stop-Process -Force -ErrorAction SilentlyContinue
     $ev = $null
     if ([System.Threading.EventWaitHandle]::TryOpenExisting('Local\Wind_QuitRequest', [ref]$ev)) {

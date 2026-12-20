@@ -196,6 +196,11 @@ CursorSprite::ShapeStatus CursorSprite::refreshShape() {
     if ((info.flags & CURSOR_SHOWING) == 0) return ShapeStatus::Hidden;
     if ((info.flags & CURSOR_SUPPRESSED) != 0) return ShapeStatus::Hidden;
 
+    static const HCURSOR s_arrow = LoadCursorW(nullptr, IDC_ARROW);   // shared handle, never freed
+    const bool shownOther = lastCursor_ != nullptr && lastCursor_ != s_arrow &&
+                            lastVerdict_ == ShapeStatus::Rendered;
+    if (arrowSettle_.hold(info.hCursor == s_arrow, shownOther, GetTickCount64())) return lastVerdict_;
+
     if (info.hCursor == lastCursor_) return lastVerdict_;
 
     // The on-screen object for standard cursors is blanked while magnifying; render from the
@@ -428,6 +433,26 @@ bool CursorSprite::displaced() const {
             continue;
         RECT wr, inter;
         if (GetWindowRect(above, &wr) && IntersectRect(&inter, &wr, &self)) return true;
+    }
+    return false;
+}
+
+// Walks the z-order from the top only while it is in band 2: Windows keeps that band first, so this
+// is a handful of windows. Our own (the render overlay, the MPO ghost, the sprite) do not count.
+bool CursorSprite::underUiAccessWindow() const {
+    RECT self{};
+    if (!hwnd_ || !GetWindowRect(hwnd_, &self)) return false;
+    int left = 64;   // the z-order can change under the walk: never loop on it
+    for (HWND h = GetTopWindow(nullptr); h && left-- > 0; h = GetWindow(h, GW_HWNDNEXT)) {
+        if (QueryWindowBand(h) != kUiAccessBand) break;
+        RECT wr, inter;
+        if (!IsWindowVisible(h) || !GetWindowRect(h, &wr) || !IntersectRect(&inter, &wr, &self)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid == GetCurrentProcessId()) continue;
+        int cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
+        return true;
     }
     return false;
 }

@@ -36,7 +36,7 @@ int RunRenderTest(const wchar_t* cmdLine);
 int RunFlyoutTest();
 
 // engine_dropdown.cpp - the flyout's main-engine dropdown (#315): writes `model` to the live ini and
-// restarts the Wind core (no prompt), keeping the unsaved session like Settings does. False = nothing
+// restarts the Wind core (no prompt). False = nothing
 // changed (same engine, or the write or relaunch failed, which it reports itself).
 // `carry`: ini keys the flyout still held unwritten; they are written in the same locked update.
 bool SetMainEngine(const std::wstring& ini, int picked,
@@ -44,15 +44,12 @@ bool SetMainEngine(const std::wstring& ini, int picked,
 
 // tray_menu.cpp - what the flyout's buttons do (no UI of their own).
 int UsesPalette(const std::string& iniText);     // Wind's uiPalette as an index into Flyout::kPalettes; unknown or absent = 0 (Wind grey)
-bool ConfirmQuit(const std::wstring& ini);        // the unsaved-settings prompt; false = cancelled
-bool ConfirmSwitch(const std::wstring& ini);      // the same prompt before a profile switch (Discard resets the session)
-void SwitchToProfile(const std::wstring& ini, const std::wstring& nameW);
 void OpenSettings();
 
 // main.cpp
 TrayShared* Block();          // the shared status block, or nullptr when Wind did not create one
 void RequestWindQuit();       // sets Local\Wind_QuitRequest: Wind's clean-exit path
-bool ServedWindExited();      // the Wind this tray serves has exited (a modal prompt's loop never sees it)
+bool ServedWindExited();      // the Wind this tray serves has exited
 
 }  // namespace TrayApp
 }  // namespace wind

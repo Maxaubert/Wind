@@ -8,11 +8,8 @@
   import Sidebar from '$shared/shell/Sidebar.svelte';
   import Banner from '$shared/shell/Banner.svelte';
   import Card from '$shared/shell/Card.svelte';
-  import SaveCapsule from '../shell/SaveCapsule.svelte';
 
-  const q = new URLSearchParams(location.search);
   let active = $state('hotkeys');
-  let count = $state(Number(q.get('count') ?? 2));
   const calls = (window.__calls = []);
   const log = (name, arg) => calls.push(arg === undefined ? name : [name, arg]);
 
@@ -41,7 +38,6 @@
       </Card>
     </main>
   </div>
-  <SaveCapsule {count} onSave={() => log('save')} onDiscard={() => log('discard')} />
 </div>
 
 <style>

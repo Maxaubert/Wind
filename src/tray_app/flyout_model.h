@@ -90,12 +90,11 @@ struct Geometry {
     IRect segBar;                                // the whole toggle group (empty when no toggle is on)
     std::vector<IRect> seg;                      // one stretched segment per toggle
     IRect engine;                                // the engine dropdown trigger (empty when it is off)
-    IRect profileBtn, settingsBtn, quitBtn;
+    IRect settingsBtn, quitBtn;
 };
 
-// `profileTextW` is the measured width of the profile name in DIPs (the renderer measures it).
 // `nToggles` segments fill the group; `hasEngine` adds the dropdown under it.
-inline Geometry ComputeGeometry(bool perf, int nSliders, int nToggles, bool hasEngine, int profileTextW) {
+inline Geometry ComputeGeometry(bool perf, int nSliders, int nToggles, bool hasEngine = false) {
     if (nToggles < 0) nToggles = 0;
     Geometry g;
     const int x0 = kBorder, x1 = kWidth - kBorder;
@@ -152,21 +151,12 @@ inline Geometry ComputeGeometry(bool perf, int nSliders, int nToggles, bool hasE
     const int mid = y + kBarH / 2;
     g.quitBtn = { x1 - 12 - kBtn, mid - kBtn / 2, x1 - 12, mid + kBtn / 2 };
     g.settingsBtn = { g.quitBtn.l - 4 - kBtn, mid - kBtn / 2, g.quitBtn.l - 4, mid + kBtn / 2 };
-    const int pl = x0 + 12;
-    int pr = pl + 8 + kIcon + kIconGap + (std::max)(0, profileTextW) + 8;
-    pr = (std::min)(pr, g.settingsBtn.l - 4);
-    g.profileBtn = { pl, mid - kBtn / 2, pr, mid + kBtn / 2 };
     y += kBarH;
     g.height = y + kBottomPad + kBorder;
     return g;
 }
 
-// No engine dropdown (sliders-only cases and the unit tests).
-inline Geometry ComputeGeometry(bool perf, int nSliders, int nToggles, int profileTextW) {
-    return ComputeGeometry(perf, nSliders, nToggles, false, profileTextW);
-}
-
-enum class HitKind { None, Slider, Toggle, Engine, Profile, Settings, Quit };
+enum class HitKind { None, Slider, Toggle, Engine, Settings, Quit };
 struct Hit {
     HitKind kind = HitKind::None;
     int index = -1;
@@ -183,7 +173,6 @@ inline Hit HitTest(const Geometry& g, int x, int y) {
         if (g.sliderRow[i].contains(x, y)) return { HitKind::Slider, (int)i };
     if (g.quitBtn.contains(x, y)) return { HitKind::Quit, 0 };
     if (g.settingsBtn.contains(x, y)) return { HitKind::Settings, 0 };
-    if (g.profileBtn.contains(x, y)) return { HitKind::Profile, 0 };
     return {};
 }
 
@@ -353,7 +342,7 @@ struct AnimView {
     bool active = false;
     std::vector<float> chipHot, chipOn;   // per toggle segment
     float engHot = 0, engPress = 0;                  // the engine dropdown
-    float btnHot[3] = { 0, 0, 0 }, btnPress[3] = { 0, 0, 0 };   // profile, settings, quit
+    float btnHot[2] = { 0, 0 }, btnPress[2] = { 0, 0 };   // settings, quit
 };
 
 // Moves `cur` toward `target` linearly so a full 0..1 swing takes `durMs`. PURE.
@@ -372,15 +361,14 @@ struct View {
     std::vector<ToggleView> toggles;        // the segments of the toggle group, in order
     bool hasEngine = false;                 // the dropdown row under the group
     EngineView engine;
-    std::wstring profile = L"Default";
     Hit hover;
     Hit focus;                      // keyboard focus; drawn only when showFocus
     bool showFocus = false;
     AnimView anim;
 };
 
-inline Geometry ComputeGeometry(const View& v, int profileTextW) {
-    return ComputeGeometry(v.perf, (int)v.sliders.size(), (int)v.toggles.size(), v.hasEngine, profileTextW);
+inline Geometry ComputeGeometry(const View& v) {
+    return ComputeGeometry(v.perf, (int)v.sliders.size(), (int)v.toggles.size(), v.hasEngine);
 }
 
 inline PerfView BuildPerf(const TrayStatus& st, const float* ticks, int n) {
@@ -405,7 +393,7 @@ inline PerfView BuildPerf(const TrayStatus& st, const float* ticks, int n) {
 // Items the layout enables, in its order. A key that is not a known item is skipped (an older or
 // hand-edited ini); ParseTrayLayout has already dropped unknown keys and applied the slider cap.
 inline View BuildView(const IniValues& ini, const TrayLayout& layout, const TrayStatus& st,
-                      const float* ticks, int nTicks, const std::wstring& profile, int palette = 0) {
+                      const float* ticks, int nTicks, int palette = 0) {
     View v;
     v.palette = palette;
     v.perf = layout.perf;
@@ -437,7 +425,6 @@ inline View BuildView(const IniValues& ini, const TrayLayout& layout, const Tray
         tv.on = ToggleOn(it.key, ini);
         v.toggles.push_back(tv);
     }
-    v.profile = profile.empty() ? std::wstring(L"Default") : profile;
     return v;
 }
 
@@ -514,9 +501,9 @@ inline bool SliderTrackHit(const Geometry& g, int i, int x, int y) {
 }
 
 // Keyboard focus walks the controls in reading order: sliders, toggle segments, the engine dropdown,
-// profile, Settings, Quit.
+// Settings, Quit.
 inline int FocusCount(const Geometry& g) {
-    return (int)g.sliderRow.size() + (int)g.seg.size() + (g.engine.w() > 0 ? 1 : 0) + 3;
+    return (int)g.sliderRow.size() + (int)g.seg.size() + (g.engine.w() > 0 ? 1 : 0) + 2;
 }
 inline Hit FocusHit(const Geometry& g, int idx) {
     const int ns = (int)g.sliderRow.size(), nt = (int)g.seg.size(), ne = g.engine.w() > 0 ? 1 : 0;
@@ -525,9 +512,8 @@ inline Hit FocusHit(const Geometry& g, int idx) {
     if (idx < ns + nt) return { HitKind::Toggle, idx - ns };
     if (idx < ns + nt + ne) return { HitKind::Engine, 0 };
     switch (idx - ns - nt - ne) {
-        case 0: return { HitKind::Profile, 0 };
-        case 1: return { HitKind::Settings, 0 };
-        case 2: return { HitKind::Quit, 0 };
+        case 0: return { HitKind::Settings, 0 };
+        case 1: return { HitKind::Quit, 0 };
     }
     return {};
 }
@@ -537,9 +523,8 @@ inline int FocusIndex(const Geometry& g, const Hit& h) {
         case HitKind::Slider:   return h.index;
         case HitKind::Toggle:   return ns + h.index;
         case HitKind::Engine:   return ne ? ns + nt : -1;
-        case HitKind::Profile:  return ns + nt + ne;
-        case HitKind::Settings: return ns + nt + ne + 1;
-        case HitKind::Quit:     return ns + nt + ne + 2;
+        case HitKind::Settings: return ns + nt + ne;
+        case HitKind::Quit:     return ns + nt + ne + 1;
         default: return -1;
     }
 }
@@ -566,7 +551,6 @@ inline IRect FocusRect(const Geometry& g, const Hit& h) {
             break;
         case HitKind::Toggle:   if (h.index >= 0 && h.index < (int)g.seg.size()) return g.seg[h.index]; break;
         case HitKind::Engine:   return g.engine;
-        case HitKind::Profile:  return g.profileBtn;
         case HitKind::Settings: return g.settingsBtn;
         case HitKind::Quit:     return g.quitBtn;
         default: break;
@@ -596,7 +580,7 @@ inline Hit VerticalNeighbor(const Geometry& g, const Hit& cur, int dir) {
     };
     std::vector<Hit> group;
     for (size_t i = 0; i < g.seg.size(); ++i) group.push_back({ HitKind::Toggle, (int)i });
-    const std::vector<Hit> bottom = { { HitKind::Profile, 0 }, { HitKind::Settings, 0 }, { HitKind::Quit, 0 } };
+    const std::vector<Hit> bottom = { { HitKind::Settings, 0 }, { HitKind::Quit, 0 } };
     switch (cur.kind) {
         case HitKind::Toggle:
             if (dir > 0) return hasEng ? Hit{ HitKind::Engine, 0 } : nearestOf(bottom);
@@ -604,7 +588,7 @@ inline Hit VerticalNeighbor(const Geometry& g, const Hit& cur, int dir) {
         case HitKind::Engine:
             if (dir > 0) return nearestOf(bottom);
             return hasGroup ? nearestOf(group) : lastSlider;
-        case HitKind::Profile: case HitKind::Settings: case HitKind::Quit:
+        case HitKind::Settings: case HitKind::Quit:
             if (dir > 0) return cur;
             if (hasEng) return { HitKind::Engine, 0 };
             return hasGroup ? nearestOf(group) : lastSlider;
@@ -612,7 +596,7 @@ inline Hit VerticalNeighbor(const Geometry& g, const Hit& cur, int dir) {
     }
 }
 
-// ---------------------------------------------------------------- profile list popup (pure)
+// ---------------------------------------------------------------- list popup (pure)
 
 inline constexpr int kListRowH = 30, kListPad = 4, kListMinW = 140, kListMaxW = 296, kListTextPad = 10, kListCheckW = 26;
 // The list popup follows the mockup list: 8 DIP popup radius, 6 DIP row highlight, check 8 DIP from the edge.
@@ -678,7 +662,7 @@ inline Placement PlaceList(const IRect& anchor, const IRect& work, int w, int h,
 struct ListView {
     int palette = 0;      // as View::palette
     std::vector<std::wstring> names;
-    int active = -1;      // the current profile (checkmark)
+    int active = -1;      // the current choice (checkmark)
     int sel = -1;         // hover or keyboard selection
     std::wstring caption; // a line above the rows (the engine list); empty = none
 };

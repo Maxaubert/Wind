@@ -32,7 +32,12 @@ const paths = {
   minimize: '<path d="M3 8h10"/>',
   maximize: '<rect x="3.5" y="3.5" width="9" height="9"/>',
   close: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
-  // Profile list (#318): the selected tick and the delete can.
+  // Actions page: the sidebar glyph, back to the list, and reset a setting to the normal one.
+  actions: '<path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z"/>',
+  back: '<path d="M10 3L5 8l5 5"/>',
+  reset: '<path d="M3 2.5v3.5h3.5"/><path d="M3.2 6A5.25 5.25 0 1 1 2.75 8.5"/>',
+  // A tick and the delete can.
+  info: '<circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/>',
   check: '<path d="M3 8.5l3.25 3.25L13 4.75"/>',
   trash: '<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.75 9.5h6.5L12 4M6.75 6.5v4.5M9.25 6.5v4.5"/>',
 };

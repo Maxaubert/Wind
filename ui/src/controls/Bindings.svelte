@@ -6,7 +6,7 @@
   // `row.max` bindings (zoom rows 2, the rest 1); a binding is at most two modifiers plus one key,
   // mouse button or wheel direction. Wheel is recorded on rows that have button slots (the zoom rows).
   //
-  // Captures write through `live(patch)` (setConfigPersist) at once. Arming first clears the old
+  // Captures write through `live(patch)` at once. Arming first clears the old
   // binding, because the core swallows a bound key and pressing it again to rebind would never reach
   // this page; Escape, Tab (leaving) and blur put it back.
   import { checkKeyBind, checkClickBind, refusalText, findKeyClash } from '../lib/keybindRules.js';
@@ -47,14 +47,14 @@
       const patch = clearUnit(row, unit);
       pre = Object.fromEntries(Object.keys(patch).map((k) => [k, String(values[k] ?? '0')]));
       armed = { unit, idx, list: units };
-      live(patch);
+      live(patch, 'arm');
     } else { pre = null; armed = { add: true }; }
     liveMsg = 'Listening. Press a key or a combination' + (row.buttonKey ? ', a mouse button, or turn the mouse wheel while holding a modifier' : '')
       + '. At most two modifiers. Escape cancels, Tab leaves.';
   }
   function cancel() {
     if (!armed) return;
-    if (pre) live(pre);
+    if (pre) live(pre, 'cancel');
     armed = null; pre = null; refusal = '';
     liveMsg = 'Cancelled. Binding unchanged.';
   }

@@ -13,7 +13,6 @@ test.beforeEach(async ({ page }) => {
       if (window.__live) return;
       window.__live = { maxLevel: '12', zoomInVk: '33', zoomInButton: '2', zoomOutVk: '114',
         cursorLockVk: '113', model: 'transform', uiTheme: 'dark', ...(window.__cfgExtra || {}) };
-      window.__saved = { ...window.__live };
     };
     const listeners = new Set();
     const send = (data) => listeners.forEach((fn) => fn({ data }));
@@ -22,10 +21,8 @@ test.beforeEach(async ({ page }) => {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
         window.__msgs.push(msg);
-        if (msg.type === 'getConfig') { init(); send({ type: 'config', values: { ...window.__live }, saved: { ...window.__saved },
-          profiles: { names: ['Default', 'Gaming'], active: 'Default' } }); }
+        if (msg.type === 'getConfig') { init(); send({ type: 'config', values: { ...window.__live } }); }
         else if (msg.type === 'setConfig') window.__live[msg.key] = msg.value;
-        else if (msg.type === 'setConfigPersist') { window.__live[msg.key] = msg.value; window.__saved[msg.key] = msg.value; }
         else if (msg.type === 'mpoState') send({ type: 'mpoState', disabled: false, bootKnown: true, atBoot: false });
         else if (msg.type === 'pickExe') send({ type: 'exePicked', name: 'RDR2.exe' });
       },
@@ -38,7 +35,7 @@ const go = (page, g) => page.locator('.side .it[data-g="' + g + '"]').click();
 const css = (loc, prop) => loc.evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
 const key = (page, k) => page.locator('[data-key="' + k + '"]');
 // The last value a keybind capture persisted for an ini key (undefined when it never wrote it).
-const persisted = async (page, k) => (await sent(page, 'setConfigPersist')).filter((m) => m.key === k).at(-1)?.value;
+const persisted = async (page, k) => (await sent(page, 'setConfig')).filter((m) => m.key === k).at(-1)?.value;
 const advanced = async (page, on) => {
   await go(page, 'prefs');
   const sw = key(page, 'showAdvanced').getByRole('switch');
@@ -52,10 +49,10 @@ test('Settings opens on Hotkeys; the sidebar is four pages, a divider, then thre
   await expect(page.locator('h1')).toHaveText('Hotkeys');
   await expect(page.locator('.side .it.sel')).toContainText('Hotkeys');
   await expect(page.locator('.side nav:not(.bottom) .it')).toHaveText([/Hotkeys/, /Zoom/, /View/]);
-  await expect(page.locator('.side nav.bottom .it')).toHaveText([/Preferences/, /Tray menu/, /About/]);
+  await expect(page.locator('.side nav.bottom .it')).toHaveText([/Actions/, /Tray menu/, /Preferences/, /About/]);
   await expect(page.locator('.side .lbl')).toHaveCount(0);
   await expect(page.locator('.side .it[data-g="advanced"]')).toHaveCount(0);   // no Advanced tab
-  for (const [g, title] of [['zoom', 'Zoom'], ['view', 'View'], ['prefs', 'Preferences'],
+  for (const [g, title] of [['zoom', 'Zoom'], ['view', 'View'], ['prefs', 'Preferences'], ['actions', 'Actions'],
     ['tray', 'Tray menu'], ['about', 'About'], ['hotkeys', 'Hotkeys']]) {
     await go(page, g);
     await expect(page.locator('h1')).toHaveText(title);
@@ -118,45 +115,41 @@ test('the title bar has only minimize, maximize and close; Maximize asks the hos
 
 test('Show advanced settings reveals the advanced rows inline, with no marker, and hides them again', async ({ page }) => {
   await page.goto('/');
-  await expect(key(page, 'noSwallowApps')).toHaveCount(0);
   await go(page, 'zoom');
   await expect(key(page, 'model')).toBeVisible();   // the engine row is a plain row since #508
   for (const k of ['smoothZoomAccel', 'smoothZoomRamp']) await expect(key(page, k)).toHaveCount(0);
   await go(page, 'view');
-  await expect(key(page, 'lockApps')).toHaveCount(0);
   await expect(key(page, 'panGlideMaxPx')).toBeVisible();   // Pan glide is a plain row (#430)
   await expect(key(page, 'mouseAlign')).toBeVisible();
-  // Troubleshooting is always there; the switch itself is a global key, so it never raises the capsule.
+  // Troubleshooting is always there.
   await go(page, 'prefs');
   await expect(key(page, 'diagnostics')).toBeVisible();
   await expect(key(page, 'showAdvanced').getByRole('switch')).not.toBeChecked();
   await key(page, 'showAdvanced').getByRole('switch').check({ force: true });
   expect((await sent(page, 'setConfig')).some((m) => m.key === 'showAdvanced' && String(m.value) === '1')).toBe(true);
-  await expect(page.locator('.capsule')).toHaveCount(0);
   await go(page, 'zoom');
   for (const k of ['model', 'smoothZoomAccel', 'smoothZoomRamp']) await expect(key(page, k)).toBeVisible();
   await expect(page.locator('main .cap')).toHaveText(['Level and speed', 'Easing', 'Engine']);
   await go(page, 'view');
-  await expect(key(page, 'lockApps')).toBeVisible();
-  await go(page, 'hotkeys');
-  await expect(key(page, 'noSwallowApps')).toBeVisible();
   // No marker: an advanced row reads exactly like a plain one.
-  await expect(key(page, 'noSwallowApps').locator('.label')).toHaveText('Share zoom keys with these apps');
-  await expect(key(page, 'noSwallowApps').locator('.label *')).toHaveCount(0);
+  await go(page, 'zoom');
+  await expect(key(page, 'smoothZoomAccel').locator('.label')).toHaveText('Soft start');
+  await expect(key(page, 'smoothZoomAccel').locator('.label *')).toHaveCount(0);
   await advanced(page, false);
-  await go(page, 'hotkeys');
-  await expect(key(page, 'noSwallowApps')).toHaveCount(0);
+  await go(page, 'zoom');
+  await expect(key(page, 'smoothZoomAccel')).toHaveCount(0);
 });
 
 test('an advanced switch left on in the ini shows the advanced rows at launch', async ({ page }) => {
   await page.addInitScript(() => { window.__cfgExtra = { showAdvanced: '1' }; });
   await page.goto('/');
-  await expect(key(page, 'noSwallowApps')).toBeVisible();
+  await go(page, 'zoom');
+  await expect(key(page, 'smoothZoomAccel')).toBeVisible();
   await go(page, 'prefs');
   await expect(key(page, 'showAdvanced').getByRole('switch')).toBeChecked();
 });
 
-test('Zoom engine: Transform and Render only, each with its scaling row; the share-keys app list writes through the session', async ({ page }) => {
+test('Zoom engine: Transform and Render only, each with its scaling row', async ({ page }) => {
   await page.addInitScript(() => { window.__cfgExtra = { showAdvanced: '1' }; });
   await page.goto('/');
   await go(page, 'zoom');
@@ -169,30 +162,6 @@ test('Zoom engine: Transform and Render only, each with its scaling row; the sha
   await expect(key(page, 'renderScaling')).toBeVisible();
   await expect(key(page, 'txSamplingMode')).toHaveCount(0);
   await key(page, 'model').locator('select').selectOption('transform');
-  await go(page, 'hotkeys');
-  const apps = key(page, 'noSwallowApps');
-  await apps.getByRole('button', { name: /Manage/ }).click();
-  await page.getByRole('button', { name: 'Add program...' }).click();
-  await page.getByRole('button', { name: 'Add program...' }).click();   // the same exe twice is ignored
-  await expect(page.getByRole('button', { name: 'Remove RDR2.exe' })).toHaveCount(1);
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect((await sent(page, 'setConfig')).some((m) => m.key === 'noSwallowApps' && m.value.includes('RDR2.exe'))).toBe(true);
-});
-
-test('an app list with a hand-edited duplicate still opens, listing it once (#495)', async ({ page }) => {
-  await page.addInitScript(() => { window.__cfgExtra = { showAdvanced: '1', noSwallowApps: 'doom.exe, Doom.exe,doom.exe,b.exe' }; });
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto('/');
-  await go(page, 'hotkeys');
-  const apps = key(page, 'noSwallowApps');
-  await expect(apps.locator('.sum')).toHaveText('2 apps');
-  await apps.getByRole('button', { name: /Manage/ }).click();
-  await expect(page.getByRole('dialog').getByRole('button', { name: /^Remove / })).toHaveCount(2);
-  await page.getByRole('button', { name: 'Remove b.exe' }).click();
-  expect((await sent(page, 'setConfig')).filter((m) => m.key === 'noSwallowApps').at(-1).value).toBe('doom.exe');
-  expect(errors).toEqual([]);
 });
 
 test('a legacy model=magnify or hybrid shows Transform (#495, #508)', async ({ page }) => {
@@ -201,7 +170,6 @@ test('a legacy model=magnify or hybrid shows Transform (#495, #508)', async ({ p
     await page.goto('/');
     await go(page, 'zoom');
     await expect(key(page, 'model').locator('select')).toHaveValue('transform');
-    await expect(page.locator('.capsule')).toHaveCount(0);
   }
 });
 
@@ -232,7 +200,6 @@ test('Typing and focus: caret on, focus off by default; a toggle writes at once'
   await expect(key(page, 'trackFocus').getByRole('switch')).not.toBeChecked();
   await key(page, 'trackFocus').getByRole('switch').check({ force: true });
   expect((await sent(page, 'setConfig')).some((m) => m.key === 'trackFocus' && String(m.value) === '1')).toBe(true);
-  await expect(page.locator('.capsule')).toContainText('1 unsaved change');
 });
 
 test('Screen light (in Preferences): warmth, brightness and saturation, neutral by default', async ({ page }) => {
@@ -245,21 +212,8 @@ test('Screen light (in Preferences): warmth, brightness and saturation, neutral 
   await expect(sat).toHaveValue('100');
   await expect(sat).toHaveAttribute('min', '20');   // never greyscale
   await expect(sat).toHaveAttribute('max', '150');
-  // Session-only (2026-11-21): a change applies at once but never counts as unsaved.
   await sat.fill('50');
   await expect.poll(async () => (await sent(page, 'setConfig')).some((m) => m.key === 'colorSatPct' && String(m.value) === '50')).toBe(true);
-  await expect(page.locator('.capsule')).toHaveCount(0);
-});
-
-test('the save capsule reads on the dark surfaces', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'zoom');
-  await key(page, 'maxLevel').locator('input[type=range]').fill('20');
-  const cap = page.locator('.capsule');
-  await expect(cap).toBeVisible();
-  const [bg, fg] = await cap.evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).color]);
-  expect(bg).not.toBe(fg);
-  expect(bg).not.toBe('rgba(0, 0, 0, 0)');
 });
 
 test('focus order: Settings opens on the page; Tab walks the page, then the window buttons, then search and sidebar', async ({ page }) => {
@@ -387,7 +341,6 @@ test('Hotkeys: recording a key over a binding replaces it', async ({ page }) => 
   await page.keyboard.press('F9');
   expect(await persisted(page, 'cursorLockVk')).toBe('120');
   await expect(boxes(page, '__cursorLock')).toHaveText(['F9']);
-  await expect(page.locator('.capsule')).toHaveCount(0);   // keybinds persist at once, never unsaved
 });
 
 test('Hotkeys: hover shows an x that removes just that binding', async ({ page }) => {
@@ -455,7 +408,6 @@ test('Hotkeys: a wheel notch with a modifier records Wheel up or Wheel down on a
   expect(await persisted(page, 'zoomInButton2')).toBe('6');       // wheel up
   expect(await persisted(page, 'zoomInButton2Mods')).toBe('2');   // Alt
   await expect(boxes(page, '__zoomIn')).toHaveText(['Mouse 5', 'Alt+Wheel up']);
-  await expect(page.locator('.capsule')).toHaveCount(0);
 });
 
 test('Hotkeys: a wheel notch without a modifier is refused and the row keeps listening', async ({ page }) => {
@@ -550,7 +502,7 @@ test('Hotkeys: Hide pointer and Inspect may share one key; a zoom key on it is r
 const PAN_KEYS = ['panLeftVk', 'panUpVk', 'panRightVk', 'panDownVk', 'panLeftMods', 'panUpMods', 'panRightMods', 'panDownMods'];
 const panWrites = async (page) => {
   const w = {};
-  for (const m of await sent(page, 'setConfigPersist')) w[m.key] = m.value;
+  for (const m of await sent(page, 'setConfig')) w[m.key] = m.value;
   return w;
 };
 const PAN_BOUND = { panLeftVk: '37', panUpVk: '38', panRightVk: '39', panDownVk: '40',
@@ -598,7 +550,7 @@ test('Pan: a non-modifier key is ignored; a refused combo and a third modifier s
   await page.keyboard.press('Control+Alt+Shift+ArrowLeft');
   await expect(row.locator('.refusal')).toContainText('more than two modifiers');
   await expect(row.locator('.kc.live')).toBeVisible();
-  expect((await sent(page, 'setConfigPersist')).filter((m) => m.value !== '0')).toHaveLength(0);
+  expect((await sent(page, 'setConfig')).filter((m) => m.value !== '0')).toHaveLength(0);
 });
 
 test('Pan: re-recording clears the old modifiers at once and Escape restores them', async ({ page }) => {
@@ -633,7 +585,7 @@ test('Pan: older custom pan keys read as Custom keys; choosing modifiers replace
   await expect(row.locator('.kb .kc')).toHaveText('Custom keys');
   // Arming must not wipe the custom keys.
   await row.locator('.kchg').click();
-  expect((await sent(page, 'setConfigPersist')).filter((m) => PAN_KEYS.includes(m.key))).toHaveLength(0);
+  expect((await sent(page, 'setConfig')).filter((m) => PAN_KEYS.includes(m.key))).toHaveLength(0);
   await page.keyboard.press('Control+Alt+ArrowUp');
   const w = await panWrites(page);
   expect([w.panLeftVk, w.panUpVk, w.panRightVk, w.panDownVk]).toEqual(['37', '38', '39', '40']);
@@ -671,11 +623,8 @@ test('Extra keys: each has an on/off switch, on by default; off dims the binding
   await expect(boxes(page, '__hideCursor')).toHaveText(['F8']);   // still shown, still stored
   expect((await sent(page, 'setConfig')).filter((m) => m.key === 'hideCursorOn').map((m) => String(m.value))).toEqual(['0']);
   expect(await persisted(page, 'hideCursorVk')).toBeUndefined();
-  // A switch is an ordinary session change (the capsule counts it), unlike the binding itself.
-  await expect(page.locator('.capsule')).toContainText('1 unsaved change');
   await sw.check({ force: true });
   await expect(key(page, '__hideCursor').locator('.kwrap')).not.toHaveClass(/off/);
-  await expect(page.locator('.capsule')).toHaveCount(0);
 });
 
 test('Extra keys: pan and Inspect switches write their own keys', async ({ page }) => {
@@ -685,7 +634,6 @@ test('Extra keys: pan and Inspect switches write their own keys', async ({ page 
   const w = Object.fromEntries((await sent(page, 'setConfig')).map((m) => [m.key, String(m.value)]));
   expect(w.panKeysOn).toBe('0');
   expect(w.cursorLockOn).toBe('0');
-  await expect(page.locator('.capsule')).toContainText('2 unsaved changes');
 });
 
 test('Extra keys: a binding can still be edited while its switch is off', async ({ page }) => {
@@ -715,14 +663,13 @@ test('stored binds the rules refuse are reset once and persisted', async ({ page
   await page.addInitScript(() => { window.__cfgExtra = { zoomInVk: '65' }; });
   await page.goto('/');
   await expect(page.locator('h1')).toHaveText('Hotkeys');
-  await expect.poll(async () => (await sent(page, 'setConfigPersist')).some((m) => m.key === 'zoomInVk' && m.value === '0')).toBe(true);
-  await expect(page.locator('.capsule')).toHaveCount(0);
+  await expect.poll(async () => (await sent(page, 'setConfig')).some((m) => m.key === 'zoomInVk' && m.value === '0')).toBe(true);
 });
 
 test('no reset when every stored bind is allowed', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('h1')).toHaveText('Hotkeys');
-  expect(await sent(page, 'setConfigPersist')).toHaveLength(0);
+  expect(await sent(page, 'setConfig')).toHaveLength(0);
 });
 
 test('wheel binds stored by the migration are allowed and shown', async ({ page }) => {
@@ -731,7 +678,7 @@ test('wheel binds stored by the migration are allowed and shown', async ({ page 
   await page.goto('/');
   await expect(boxes(page, '__zoomIn')).toHaveText(['Ctrl+Wheel up']);
   await expect(boxes(page, '__zoomOut')).toHaveText(['Ctrl+Wheel down']);
-  expect(await sent(page, 'setConfigPersist')).toHaveLength(0);
+  expect(await sent(page, 'setConfig')).toHaveLength(0);
 });
 
 test('a settings write the host could not save shows a dialog', async ({ page }) => {
@@ -745,10 +692,13 @@ test('the About card sits centred under the banner, not against it', async ({ pa
   await page.goto('/');
   await go(page, 'about');
   const main = await page.locator('main.main').boundingBox();
-  const card = await page.locator('.page > .card').boundingBox();
+  // The About card and the Updates card under it sit centred together.
+  const first = await page.locator('.page > .card').first().boundingBox();
+  const last = await page.locator('.page > .card').last().boundingBox();
+  const card = { y: first.y, height: last.y + last.height - first.y };
   const banner = await page.locator('.page > *').first().boundingBox();
   const above = card.y - (banner.y + banner.height);
-  const below = main.y + main.height - 110 - (card.y + card.height);
+  const below = main.y + main.height - 48 - (card.y + card.height);
   expect(above).toBeGreaterThan(40);
   expect(Math.abs(above - below)).toBeLessThan(4);
 });

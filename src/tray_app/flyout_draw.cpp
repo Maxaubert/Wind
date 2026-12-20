@@ -211,7 +211,7 @@ bool DrawInit() {
     return true;
 }
 
-int MeasureProfileText(const std::wstring& name) {
+int MeasureListText(const std::wstring& name) {
     if (!g_s.ok || name.empty()) return 0;
     ComPtr<IDWriteTextLayout> lay;
     if (FAILED(g_s.dw->CreateTextLayout(name.c_str(), (UINT32)name.size(), g_s.mono12.Get(), 1000.f, 20.f, &lay)))
@@ -523,8 +523,7 @@ void Painter::Impl::drawQuick(const View& v, const Geometry& g) {
 
 void Painter::Impl::drawBar(const View& v, const Geometry& g) {
     struct Btn { const IRect* r; HitKind k; const char* icon; };
-    const Btn btns[] = { { &g.profileBtn, HitKind::Profile, "profile" },
-                         { &g.settingsBtn, HitKind::Settings, "settings" },
+    const Btn btns[] = { { &g.settingsBtn, HitKind::Settings, "settings" },
                          { &g.quitBtn, HitKind::Quit, "quit" } };
     int bi = 0;
     for (const Btn& b : btns) {
@@ -535,11 +534,8 @@ void Painter::Impl::drawBar(const View& v, const Geometry& g) {
         if (a.active) pressBegin(r, a.btnPress[bi]);
         ++bi;
         if (hot) fillRound(r, th.rk, WithAlpha(th.hl, th.hl.a * h));
-        const float ix = b.k == HitKind::Profile ? r.left + 8.f : r.left + (r.right - r.left - 16.f) / 2.f;
+        const float ix = r.left + (r.right - r.left - 16.f) / 2.f;
         icon(b.icon, ix, r.top + 8.f, Mix(th.glyph, th.fg, h), 1.5f);
-        if (b.k == HitKind::Profile)
-            text(v.profile, g_s.mono12.Get(), D2D1::RectF(r.left + 8.f + 16.f + 12.f, r.top, r.right - 4.f, r.bottom),
-                 Mix(th.fg2, th.fg, h), DWRITE_TEXT_ALIGNMENT_LEADING);
         pressEnd();
     }
 }
@@ -709,9 +705,9 @@ static bool RenderFrameToPng(int wDip, int hDip, int palette, int dpi, const wch
     return true;
 }
 
-bool RenderToPng(const View& v, int profileTextW, int dpi, const wchar_t* path) {
+bool RenderToPng(const View& v, int dpi, const wchar_t* path) {
     if (!DrawInit()) return false;
-    const Geometry g = ComputeGeometry(v, profileTextW);
+    const Geometry g = ComputeGeometry(v);
     return RenderFrameToPng(g.width, g.height, v.palette, dpi, path, PaletteAt(v.palette).rc, [&](Painter& p) { p.Draw(v, g); });
 }
 

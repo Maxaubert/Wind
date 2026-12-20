@@ -17,8 +17,7 @@ test.beforeEach(async ({ page }) => {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
         window.__msgs.push(msg);
-        if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live }, saved: { ...window.__live },
-          profiles: { names: ['Default'], active: 'Default' } });
+        if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live } });
         else if (msg.type === 'setConfig') window.__live[msg.key] = msg.value;
         else if (msg.type === 'mpoState') send({ type: 'mpoState', disabled: false, bootKnown: true, atBoot: false });
       },
@@ -128,7 +127,7 @@ test('meta keywords reach rows without their label words, incl. the centred-curs
   expect(keys('arrows')).toContain('__pan');
   expect(keys('acceleration')).toContain('smoothZoomAccel');
   expect(keys('momentum')).toEqual(expect.arrayContaining(['zoomEaseOutMs']));
-  expect(keys('preset')).toContain('__profiles');
+  for (const q of ['preset', 'profile', 'per app', 'exclude']) expect(keys(q), q).toContain('__addProgram');
 });
 
 test('every searchable row has meta keywords, and no keyword is empty or has an em-dash', () => {
@@ -144,7 +143,7 @@ test('advanced rows are searchable and say so; removed and hero rows are not ind
   const engine = search(groups, 'engine');
   expect(engine.find((h) => h.key === 'model').adv).toBeFalsy();   // a plain row since #508
   expect(search(groups, 'maximum').every((h) => !h.adv)).toBe(true);
-  expect(keys('advanced')).toEqual(expect.arrayContaining(['noSwallowApps', 'lockApps', 'smoothZoomAccel']));
+  expect(keys('advanced')).toEqual(expect.arrayContaining(['smoothZoomRamp', 'smoothZoomAccel']));
   expect(keys('advanced')).not.toContain('maxLevel');
   expect(keys('render')).not.toContain('renderExclude');
   expect(keys('logo')).not.toContain('__about');
@@ -197,7 +196,6 @@ test('a result control changes the setting in place, no navigation, the live ini
   expect(await page.evaluate(() => window.__live.trackFocus)).toBe('1');
   await expect(page.locator('.res')).toBeVisible();          // still on the results
   await expect(page.locator('.side .it.sel')).toHaveCount(0);
-  await expect(page.locator('.capsule')).toBeVisible();      // the session shows it as unsaved, like on its page
   // The page shows the same value.
   await input(page).press('Escape');
   await page.locator('.side .it[data-g="view"]').click();

@@ -14,15 +14,15 @@
 // Interaction: sliders drag with the mouse (capture) or the arrow keys and write the live ini
 // through the same helper the config host uses, throttled to one write per ~50 ms with the final
 // value always landing (WriteThrottle + a flush timer + a flush on release and on close). Chips
-// toggle. Tab / Shift+Tab walk the controls. The profile button opens a small list window (its own
+// toggle. Tab / Shift+Tab walk the controls. The engine dropdown opens a small list window (its own
 // non-activating layered popup owned by the flyout, so the flyout stays active and every dismissal
-// above still holds). Quit and a profile switch go through the unsaved-settings prompt.
+// above still holds).
 #include "tray_app.h"
 #include "flyout_draw.h"
 #include "flyout_model.h"
 #include "logging.h"
 #include "config_path.h"
-#include "profiles_io.h"
+#include "ini_io.h"
 #include "config.h"
 #include "ini_edit.h"
 #include "tray_ipc.h"
@@ -117,7 +117,6 @@ struct State {
     IniValues ini;
     TrayLayout layout;
     int palette = 0;                             // index into Flyout::kPalettes (the ini's uiPalette)
-    std::wstring profile;
     Flyout::IRect work;                          // work area of the icon's monitor, pixels
     Flyout::Geometry geo;
     Flyout::View view;
@@ -136,7 +135,7 @@ struct State {
     float fade = 1.f;
     std::vector<float> chipHot, chipOn;      // per toggle segment
     float engHot = 0;                        // the engine dropdown
-    float btnHot[3] = { 0, 0, 0 }, btnPress[3] = { 0, 0, 0 };
+    float btnHot[2] = { 0, 0 }, btnPress[2] = { 0, 0 };
 };
 
 struct ListState {
@@ -144,7 +143,6 @@ struct ListState {
     Flyout::ListGeometry geo;
     Flyout::ListView view;
     bool leaveTracked = false;
-    bool engine = false;        // the main-engine dropdown's list (else the profile list)
 };
 
 State* g_f = nullptr;
@@ -169,8 +167,8 @@ void RebuildView(State& s) {
     if (TrayBlockValid(blk)) n = blk->ticks.snapshot(buf, TickStats::kCap);
     const Flyout::Hit hover = s.view.hover, focus = s.view.focus;
     const bool showFocus = s.view.showFocus;
-    s.view = Flyout::BuildView(s.ini, s.layout, st, buf, n, s.profile, s.palette);
-    if (s.view.hasEngine) s.view.engine.open = g_list && g_list->engine;
+    s.view = Flyout::BuildView(s.ini, s.layout, st, buf, n, s.palette);
+    if (s.view.hasEngine) s.view.engine.open = g_list != nullptr;
     s.view.hover = hover;
     s.view.focus = focus;
     s.view.showFocus = showFocus;
@@ -180,7 +178,7 @@ void RebuildView(State& s) {
 struct AnimTargets {
     std::vector<float> chipHot, chipOn;
     float engHot = 0;
-    float btnHot[3] = { 0, 0, 0 }, btnPress[3] = { 0, 0, 0 };
+    float btnHot[2] = { 0, 0 }, btnPress[2] = { 0, 0 };
 };
 
 AnimTargets TargetsOf(const State& s) {
@@ -194,8 +192,8 @@ AnimTargets TargetsOf(const State& s) {
         t.chipOn[i] = s.view.toggles[i].on ? 1.f : 0.f;
     }
     t.engHot = hv.kind == Flyout::HitKind::Engine ? 1.f : 0.f;
-    const Flyout::HitKind ks[3] = { Flyout::HitKind::Profile, Flyout::HitKind::Settings, Flyout::HitKind::Quit };
-    for (int b = 0; b < 3; ++b) {
+    const Flyout::HitKind ks[2] = { Flyout::HitKind::Settings, Flyout::HitKind::Quit };
+    for (int b = 0; b < 2; ++b) {
         t.btnHot[b] = hv.kind == ks[b] ? 1.f : 0.f;
         t.btnPress[b] = (hv.kind == ks[b] && held) ? 1.f : 0.f;
     }
@@ -207,7 +205,7 @@ bool AnimSettled(const State& s, const AnimTargets& t) {
     for (size_t i = 0; i < t.chipHot.size(); ++i)
         if (s.chipHot[i] != t.chipHot[i] || s.chipOn[i] != t.chipOn[i]) return false;
     if (s.engHot != t.engHot) return false;
-    for (int b = 0; b < 3; ++b) if (s.btnHot[b] != t.btnHot[b] || s.btnPress[b] != t.btnPress[b]) return false;
+    for (int b = 0; b < 2; ++b) if (s.btnHot[b] != t.btnHot[b] || s.btnPress[b] != t.btnPress[b]) return false;
     return true;
 }
 
@@ -222,7 +220,7 @@ void AnimAdvance(State& s, const AnimTargets& t, float dtMs) {
         s.chipOn[i] = st(s.chipOn[i], t.chipOn[i], kOnMs);
     }
     s.engHot = st(s.engHot, t.engHot, kHoverMs);
-    for (int b = 0; b < 3; ++b) {
+    for (int b = 0; b < 2; ++b) {
         s.btnHot[b] = st(s.btnHot[b], t.btnHot[b], kHoverMs);
         s.btnPress[b] = st(s.btnPress[b], t.btnPress[b], kPressMs);
     }
@@ -245,7 +243,7 @@ void Render(State& s) {
     Flyout::AnimView& a = s.view.anim;
     a.active = true;
     a.chipHot = s.chipHot; a.chipOn = s.chipOn; a.engHot = s.engHot;
-    for (int b = 0; b < 3; ++b) { a.btnHot[b] = s.btnHot[b]; a.btnPress[b] = s.btnPress[b]; }
+    for (int b = 0; b < 2; ++b) { a.btnHot[b] = s.btnHot[b]; a.btnPress[b] = s.btnPress[b]; }
     s.sf.alpha = (BYTE)(s.fade * 255.f + .5f);
     s.sf.Present([&](Flyout::Painter& p) { p.Draw(s.view, s.geo); });
     if (s.animOn && !s.animTimer && s.hwnd && !AnimSettled(s, t)) {
@@ -350,7 +348,7 @@ void ToggleSegment(State& s, int i) {
     Commit(s, Flyout::ToggleChanges(t.key, !t.on), true);
 }
 
-// ---------------------------------------------------------------- profile list popup
+// ---------------------------------------------------------------- engine list popup
 
 void CloseList() {
     if (!g_list) return;
@@ -372,17 +370,6 @@ void ChooseEngine(int idx) {
     if (!FlushPending(*g_f)) carry = g_f->pending;
     CloseFlyout();
     SetMainEngine(ini, idx, carry);
-}
-
-void ChooseProfile(int idx) {
-    if (!g_list || !g_f || idx < 0 || idx >= (int)g_list->view.names.size()) return;
-    if (g_list->engine) { ChooseEngine(idx); return; }
-    const std::wstring name = g_list->view.names[idx];
-    const bool same = idx == g_list->view.active;
-    const std::wstring ini = g_f->iniPath;
-    CloseFlyout();                        // the prompt must not sit under us (and closes the list)
-    if (same) return;
-    if (ConfirmSwitch(ini)) SwitchToProfile(ini, name);
 }
 
 LRESULT CALLBACK ListProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -410,7 +397,7 @@ LRESULT CALLBACK ListProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             const int dpi = g_f ? g_f->dpi : 96;
             const int i = Flyout::ListHitTest(ls->geo, Flyout::ToDip((short)LOWORD(l), dpi),
                                               Flyout::ToDip((short)HIWORD(l), dpi));
-            if (i >= 0) ChooseProfile(i);
+            if (i >= 0) ChooseEngine(i);
             return 0;
         }
         case WM_DESTROY:
@@ -461,35 +448,17 @@ void ShowList(State& s, ListState* ls, const Flyout::IRect& b, const wchar_t* ti
     SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-void OpenList(State& s, bool keyboard) {
-    if (g_list) return;
-    std::vector<std::wstring> names = wind::ListProfileFiles(wind::ProfilesDirFromIni(s.iniPath));
-    if (names.empty()) return;
-    auto* ls = new ListState;
-    ls->view.palette = s.palette;
-    int widest = 0;
-    for (size_t i = 0; i < names.size(); ++i) {
-        widest = (std::max)(widest, Flyout::MeasureProfileText(names[i]));
-        if (_wcsicmp(names[i].c_str(), s.profile.c_str()) == 0) ls->view.active = (int)i;
-    }
-    ls->view.names = names;
-    ls->view.sel = keyboard ? ls->view.active : -1;
-    ls->geo = Flyout::ComputeList((int)names.size(), widest);
-    ShowList(s, ls, s.geo.profileBtn, L"Wind profiles");
-}
-
 // The engine dropdown's list, under the field and as wide as it (above it when there is no room
 // below): Auto, Render, Transform, the same order and labels as the Settings row, the active
 // one checked.
 void OpenEngineList(State& s, bool keyboard) {
     if (g_list || s.geo.engine.w() <= 0) return;
     auto* ls = new ListState;
-    ls->engine = true;
     ls->view.palette = s.palette;
     int widest = 0;
     for (int i = 0; i < Flyout::kEngineCount; ++i) {
         ls->view.names.push_back(Flyout::EngineLabel(i));
-        widest = (std::max)(widest, Flyout::MeasureProfileText(ls->view.names.back()));
+        widest = (std::max)(widest, Flyout::MeasureListText(ls->view.names.back()));
     }
     auto mi = s.ini.find(Flyout::kEngineKey);
     ls->view.active = Flyout::EngineIndex(mi == s.ini.end() ? std::string() : mi->second);
@@ -510,7 +479,7 @@ bool ListKey(WPARAM vk) {
         case VK_DOWN: ls->view.sel = Flyout::ListStep(ls->view.sel, n, +1); RenderList(*ls); break;
         case VK_HOME: ls->view.sel = 0; RenderList(*ls); break;
         case VK_END:  ls->view.sel = n - 1; RenderList(*ls); break;
-        case VK_RETURN: case VK_SPACE: if (ls->view.sel >= 0) ChooseProfile(ls->view.sel); break;
+        case VK_RETURN: case VK_SPACE: if (ls->view.sel >= 0) ChooseEngine(ls->view.sel); break;
         case VK_ESCAPE: case VK_LEFT: CloseList(); break;
         default: break;
     }
@@ -523,14 +492,8 @@ void Activate(State& s, const Flyout::Hit& h) {
     switch (h.kind) {
         case Flyout::HitKind::Toggle: ToggleSegment(s, h.index); break;
         case Flyout::HitKind::Engine: OpenEngineList(s, true); break;
-        case Flyout::HitKind::Profile: OpenList(s, true); break;
         case Flyout::HitKind::Settings: CloseFlyout(); OpenSettings(); break;
-        case Flyout::HitKind::Quit: {
-            const std::wstring ini = s.iniPath;
-            CloseFlyout();
-            if (ConfirmQuit(ini)) RequestWindQuit();
-            break;
-        }
+        case Flyout::HitKind::Quit: CloseFlyout(); RequestWindQuit(); break;
         default: break;
     }
 }
@@ -655,15 +618,12 @@ LRESULT CALLBACK FlyoutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 ToggleSegment(*s, hit.index);
             } else if (hit.kind == Flyout::HitKind::Engine) {
                 OpenEngineList(*s, false);
-            } else if (hit.kind == Flyout::HitKind::Profile) {
-                OpenList(*s, false);
             } else if (hit.kind == Flyout::HitKind::Settings) {
                 CloseFlyout();
                 OpenSettings();
             } else if (hit.kind == Flyout::HitKind::Quit) {
-                const std::wstring ini = s->iniPath;
-                CloseFlyout();             // the prompt must not sit under us
-                if (ConfirmQuit(ini)) RequestWindQuit();
+                CloseFlyout();
+                RequestWindQuit();
             }
             return 0;
         }
@@ -723,8 +683,6 @@ bool OpenFlyout() {
     s->ini = wind::ReadIniValues(text);
     s->layout = ParseTrayLayout(s->ini);
     s->palette = UsesPalette(text);
-    auto pit = s->ini.find("profile");
-    s->profile = pit == s->ini.end() ? std::wstring() : wind::WidenUtf8(pit->second);
 
     // Anchor: the click point, exactly like the old popup menu (2026-10-02). The icon rect put the
     // flyout on the far side of the taskbar when the icon lives in the overflow flyout.
@@ -737,7 +695,7 @@ bool OpenFlyout() {
     s->dpi = (int)dx;
 
     RebuildView(*s);
-    s->geo = Flyout::ComputeGeometry(s->view, Flyout::MeasureProfileText(s->view.profile));
+    s->geo = Flyout::ComputeGeometry(s->view);
     const int pw = Flyout::ScalePx(s->geo.width, s->dpi), ph = Flyout::ScalePx(s->geo.height, s->dpi);
     const Flyout::IRect mr{ mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom };
     s->work = { mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom };

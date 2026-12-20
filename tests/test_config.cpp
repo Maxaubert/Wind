@@ -18,9 +18,9 @@ TEST_CASE("defaults when text is empty") {
 }
 TEST_CASE("StripUiOnlyKeys drops exactly the UI-owned lines (theme toggle must not hot-reload the core)") {
     const std::string ini =
-        "maxLevel=12\nuiTheme=dark\n  showAdvanced=1\nonboarded=1\nzoomInSpeed=2\nprofile=Default\n";
+        "maxLevel=12\nuiTheme=dark\n  showAdvanced=1\nonboarded=1\nzoomInSpeed=2\nactions=\n";
     const std::string s = wind::StripUiOnlyKeys(ini);
-    CHECK(s == "maxLevel=12\nzoomInSpeed=2\nprofile=Default\n");   // profile STAYS: mirroring needs it
+    CHECK(s == "maxLevel=12\nzoomInSpeed=2\nactions=\n");   // actions stays: the core applies it
     // A theme flip alone produces an identical stripped form - the skip condition.
     CHECK(wind::StripUiOnlyKeys("a=1\nuiTheme=light\n") == wind::StripUiOnlyKeys("a=1\nuiTheme=dark\n"));
     // A key that merely STARTS like a UI key is kept.
@@ -424,7 +424,7 @@ TEST_CASE("the high-res/MPO option is atomic at restart (issue #242)") {
     CHECK(EffectiveSamplingMode(1, false, false, 0) == 1);  // smooth + MPO on: the shipped pair
     CHECK(EffectiveSamplingMode(0, true,  true,  0) == 0);  // crisp + MPO off: the shipped pair
     CHECK(EffectiveSamplingMode(1, true,  true,  0) == 1);  // smooth + MPO off: legacy, safe, kept
-    CHECK(EffectiveSamplingMode(0, false, false, 0) == 1);  // crisp + MPO on (profile switch,
+    CHECK(EffectiveSamplingMode(0, false, false, 0) == 1);  // crisp + MPO on (Actions rule,
                                                             //   hand edit): the TDR combo -> smooth
     // RESTART PENDING (registry != boot): the BOOT state's look holds in BOTH directions, so
     // flipping the toggle changes nothing on screen until the restart lands.
@@ -702,7 +702,7 @@ TEST_CASE("ParseConfig clamps trackGlideMs and txMaxStepPct (review #72)") {
     CHECK(ParseConfig("txMaxStepPct=-5\n").txMaxStepPct == 0);
     CHECK(ParseConfig("txMaxStepPct=99999\n").txMaxStepPct == 1000);
 }
-TEST_CASE("uiHighResNoticeOff is UI-only: never reloads the core and never travels with a profile (#441)") {
+TEST_CASE("uiHighResNoticeOff is UI-only: never reloads the core (#441)") {
     CHECK(StripUiOnlyKeys("a=1\nuiHighResNoticeOff=0\nb=2\n") == "a=1\nb=2\n");
     CHECK(StripUiOnlyKeys("a=1\nuiHighResNoticeOff=0\n") == StripUiOnlyKeys("a=1\nuiHighResNoticeOff=1\n"));
     CHECK(StripUiOnlyKeys("uiHighResNoticeOffX=1\n") == "uiHighResNoticeOffX=1\n");
