@@ -41,6 +41,8 @@ Var Plain       ; 1: the accessible stock pages (plain.nsh) instead of the pictu
 ;   /ACCESSIBLE on the command line (GetOptions is case-insensitive)
 ;   a screen reader is running: NVDA's own window exists (the FindWindow nvda.exe uses to find
 ;     a running copy), or tasklist shows nvda.exe, jfw.exe (JAWS) or Narrator.exe
+;   the system screen reader flag is on (SPI_GETSCREENREADER), for the screen readers not named
+;     above (#643). It can stay on after its program is gone; plain mode installs the same.
 ;   high contrast is on: the art is fixed colours and ignores the user's scheme
 ; Never under /S: a silent install shows no pages, and keeping $Plain at 0 there keeps every
 ; silent code path exactly as it was.
@@ -53,8 +55,8 @@ Var Plain       ; 1: the accessible stock pages (plain.nsh) instead of the pictu
     ${IfNot} ${Errors}
       StrCpy $Plain 1
     ${EndIf}
-    ; A running screen reader. Not SPI_GETSCREENREADER: other apps leave that flag set with no
-    ; screen reader running, which would hide the animated UI from sighted users (#513).
+    ; A running screen reader, by name: not every one sets the flag below (Microsoft says
+    ; Narrator does not; Windows build 26300 does).
     FindWindow $1 "wxWindowClassNR" "NVDA"
     ${If} $1 <> 0
       StrCpy $Plain 1
@@ -64,6 +66,10 @@ Var Plain       ; 1: the accessible stock pages (plain.nsh) instead of the pictu
       ${If} $1 == 0
         StrCpy $Plain 1
       ${EndIf}
+    ${EndIf}
+    System::Call 'user32::SystemParametersInfoW(i 0x46, i 0, *i .r1, i 0)'   ; SPI_GETSCREENREADER
+    ${If} $1 <> 0
+      StrCpy $Plain 1
     ${EndIf}
     ; HIGHCONTRAST { cbSize, dwFlags, lpszDefaultScheme }, 12 bytes in this 32-bit process
     System::Call '*(i 12, i 0, p 0) p .r0'
