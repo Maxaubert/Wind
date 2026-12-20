@@ -86,7 +86,8 @@
         String(values.uiHighResNoticeOff) !== '1') { highResSkip = false; highResPrompt = apply; return; }
     apply();
   }
-  function set(key, val) { values = { ...values, [key]: val }; setConfig(key, val); }
+  let writes = 0;   // counts the page's own changes, so a re-read that started before one is dropped
+  function set(key, val) { writes++; values = { ...values, [key]: val }; setConfig(key, val); }
   function change(key, val) {
     if (key === 'model') announce('Magnifier model set to ' + val + '. Some display options changed.');
     if (key === 'uiPalette') announce('Theme ' + (themes.find((t) => t.id === val)?.label ?? val));
@@ -103,7 +104,11 @@
   // difference touches the page, so nothing flickers.
   async function refresh() {
     if (!loaded) return;
+    // Coming back from the file picker in Add a program fires this, and the picked program is saved
+    // while the read is under way: the read then holds the old list and must not put it back.
+    const before = writes;
     const s = await getSession();
+    if (writes !== before) return;
     if (JSON.stringify(fill(s.values)) === JSON.stringify(values)) return;
     await load(s);
   }

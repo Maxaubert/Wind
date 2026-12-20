@@ -11,11 +11,15 @@ test.beforeEach(async ({ page }) => {
     window.__live = { maxLevel: '12', zoomInVk: '33', model: 'transform', hideCursorVk: '119', ...(window.__cfgExtra || {}) };
     const listeners = new Set();
     const send = (data) => listeners.forEach((fn) => fn({ data }));
+    window.__fire = send;
     window.chrome = { webview: {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
         window.__msgs.push(msg);
-        if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live } });
+        if (msg.type === 'getConfig') {
+          if (window.__slow) { const old = window.__slow; window.__slow = null; setTimeout(() => send({ type: 'config', values: old }), 60); }
+          else send({ type: 'config', values: { ...window.__live } });
+        }
         else if (msg.type === 'setConfig') window.__live[msg.key] = msg.value;
         else if (msg.type === 'pickExe') send({ type: 'exePicked', name: window.__pick ?? 'RDR2.exe' });
         else if (msg.type === 'listPrograms') send({ type: 'programs', names: ['ChatGPT.exe', 'zen.exe'] });
@@ -51,6 +55,30 @@ test('model: a keybind row stores and resets all its keys together, and counts o
   expect(r.set).toEqual({ hideCursorVk: '120', hideCursorMods: '3', hideCursorOn: '1' });
   expect(ownCount(r)).toBe(1);
   expect(withoutOwn(r, row).set).toEqual({});
+});
+
+test('Browse: coming back from the picker does not undo the program it adds', async ({ page }) => {
+  await open(page);
+  // The host as it really runs: the window gets focus back first (a re-read starts), then the picked
+  // name arrives, then the re-read answers with the settings from before the pick.
+  await page.evaluate(() => {
+    const post = window.chrome.webview.postMessage;
+    window.chrome.webview.postMessage = (msg) => {
+      if (msg.type !== 'pickExe') return post(msg);
+      window.__msgs.push(msg);
+      window.__slow = { ...window.__live };
+      window.dispatchEvent(new Event('focus'));
+      setTimeout(() => window.__fire({ type: 'exePicked', name: 'Skydive.exe' }), 10);
+    };
+  });
+  await key(page, '__addProgram').getByRole('button').click();
+  await page.getByRole('dialog', { name: 'Add a program' }).getByRole('button', { name: 'Browse...' }).click();
+  await expect(page.locator('h1')).toHaveText('Skydive.exe');
+  await page.waitForTimeout(300);   // the stale answer arrives after 60 ms
+  await expect(page.locator('h1')).toHaveText('Skydive.exe');
+  await page.getByRole('button', { name: 'All programs' }).click();
+  await expect(page.getByRole('button', { name: /^Settings for Skydive\.exe/ })).toBeVisible();
+  expect(await actions(page)).toBe('Skydive.exe:front:on:');
 });
 
 test('Browse: a cancel or a file that is not a program keeps the panel open with the list', async ({ page }) => {
