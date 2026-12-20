@@ -15,6 +15,9 @@
   import { capturing } from '$shared/lib/capture.js';
   import TitleBar from './shell/TitleBar.svelte';
   import Sidebar from '$shared/shell/Sidebar.svelte';
+  import UpdateButton from './update/UpdateButton.svelte';
+  import UpdatePanel from './update/UpdatePanel.svelte';
+  import { update, check as checkUpdate } from './update/update.svelte.js';
   import ScrollChip from '$shared/shell/ScrollChip.svelte';
   import Banner from '$shared/shell/Banner.svelte';
   import Card from '$shared/shell/Card.svelte';
@@ -208,6 +211,7 @@
     if (a === 'openIni') openIni();
     else if (a === 'exportDiagnostics') exportDiagnostics();
     else if (a === 'addProgram') adding = true;
+    else if (a === 'checkUpdate') checkUpdate();
   }
   // offIf: the row stays in place but dimmed and inert while another setting has that value (#427).
   const isOff = (r) => !!r.offIf && String(values[r.offIf.key]) === String(r.offIf.eq);
@@ -227,7 +231,9 @@
 <div class="wnd app" class:pending={!loaded} data-palette={palette}>
   <div class="body">
     <Sidebar groups={top} {bottom} active={searching ? '' : activeId} version={VERSION} {query} {onSearch} searchHint="Ctrl F"
-             onSelect={(id) => { clearSearch(); select(id); }} />
+             onSelect={(id) => { clearSearch(); select(id); }}>
+      {#snippet footer()}<UpdateButton />{/snippet}
+    </Sidebar>
     <main class="main" data-page={searching ? 'search' : group.id} bind:this={main} tabindex="-1" aria-label={searching ? 'Search results' : program ? program.exe : group.label}>
       {#key searching ? '?search' : activeId}
       <div class="page" class:fade={navigated}>
@@ -272,6 +278,7 @@
             buttons={[{ label: 'Cancel', onClick: cancelHighRes },
                       { label: 'Use Smooth', kind: 'primary', onClick: acceptHighRes }]} />
   {/if}
+  {#if update.open}<UpdatePanel version={VERSION || '0.34.0'} />{/if}
   {#if adding}<AddProgram onPick={addProgram} onClose={() => (adding = false)} />{/if}
 
   {#if restartError}

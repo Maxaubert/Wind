@@ -154,6 +154,9 @@ export const groups = [
         // Global UI-only key (trayPinned, #436): WindTray writes the shell's IsPromoted flag for its own icon; the core never reads it.
         { key: 'trayPinned', type: 'toggle', label: 'Pin to taskbar', keywords: ['tray', 'taskbar', 'notification area', 'icon', 'clock', 'system tray', 'overflow', 'hidden icons', 'show', 'pin', 'corner', 'always visible', 'tray icon'], desc: 'Keeps the Wind icon next to the clock', def: 0 },
         // Global UI-only key: shows the advanced rows of every page.
+        // The updater: for now the look and feel only, so Check finds a pretend update.
+        { key: '__checkUpdate', type: 'button', label: 'Check for updates', keywords: ['update', 'updates', 'upgrade', 'new version', 'latest', 'download', 'install', 'whats new', "what's new", 'release', 'changelog'],
+          desc: 'Test build: shows a pretend update', btn: 'Check', action: 'checkUpdate' },
         { key: 'showAdvanced', type: 'toggle', label: 'Show advanced settings', keywords: ['expert', 'extra', 'more', 'hidden', 'options', 'all settings', 'power user', 'developer', 'reveal', 'show all', 'additional'], desc: 'Shows extra options on every page', def: 0 },
       ] },
       // Screen light (#288): warmth and brightness, one DWM colour matrix (the render engine applies it
