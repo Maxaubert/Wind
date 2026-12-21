@@ -22,7 +22,15 @@ public struct Config: Codable, Equatable {
     public var panDown = ["ctrl+opt+down"]
     public var inspect: [String] = []
     public var hideCursor: [String] = []          // toggles hiding the pointer (Wind's hideCursor hotkey)
+    public var anchor: [String] = []              // toggles Anchor to centre (Windows' fixedViewVk, #512)
     public var quit = ["cmd+escape"]               // like Win+Esc closing Windows Wind
+    // Extra-key switches (Windows' panKeysOn, hideCursorOn, cursorLockOn, fixedViewOn; default on).
+    // Off = binds() leaves the action's binds out (not routed, not swallowed, no clash), but the bind
+    // stays in the file and the settings page shows it dimmed.
+    public var panKeysOn = true                   // the four pan binds
+    public var hideCursorOn = true
+    public var inspectOn = true
+    public var anchorOn = true
 
     // Zoom feel.
     public var maxLevel = 30.0
@@ -127,7 +135,7 @@ public struct Config: Codable, Equatable {
 
     public mutating func clamp() {
         zoomIn = Array(zoomIn.prefix(3)); zoomOut = Array(zoomOut.prefix(3))
-        for kp in [\Config.quickZoom, \.panLeft, \.panRight, \.panUp, \.panDown, \.inspect, \.hideCursor, \.quit] {
+        for kp in [\Config.quickZoom, \.panLeft, \.panRight, \.panUp, \.panDown, \.inspect, \.hideCursor, \.anchor, \.quit] {
             self[keyPath: kp] = Array(self[keyPath: kp].prefix(1))
         }
         maxLevel = min(64, max(1.5, maxLevel))
@@ -167,16 +175,33 @@ public struct Config: Codable, Equatable {
         let table: [(Action, [String])] = [
             (.zoomIn, zoomIn), (.zoomOut, zoomOut), (.quickZoom, quickZoom),
             (.panLeft, panLeft), (.panRight, panRight), (.panUp, panUp), (.panDown, panDown),
-            (.inspect, inspect), (.hideCursor, hideCursor), (.quit, quit),
+            (.inspect, inspect), (.hideCursor, hideCursor), (.anchor, anchor), (.quit, quit),
         ]
-        for (action, texts) in table {
+        for (action, texts) in table where isOn(action) {
             for t in texts where !t.isEmpty {
                 guard let b = parseBind(t), b.trigger != .none else { problems.append("\(action): cannot read \"\(t)\""); continue }
                 if let why = bindProblem(b), action != .quit { problems.append("\(action): \"\(t)\" refused, \(why)"); continue }
+                // Another action already on this combo wins in the tap (Action order); the settings
+                // page refuses such a press, so only a hand-edited file gets here. The three toggles may
+                // share a combo (one press toggles all of them, `toggleRiders`).
+                if let other = Action.allCases.first(where: { o in (out[o] ?? []).contains { bindPairVerdict(o, $0, action, b) == .clash } }) {
+                    problems.append("\(action): \"\(t)\" is also \(other)'s bind, so only \(other) gets it")
+                }
                 out[action, default: []].append(b)
             }
         }
         return (out, problems)
+    }
+
+    /// The action's on/off switch (Windows' extra-key switches); actions without one are always on.
+    public func isOn(_ a: Action) -> Bool {
+        switch a {
+        case .panLeft, .panRight, .panUp, .panDown: return panKeysOn
+        case .hideCursor: return hideCursorOn
+        case .inspect: return inspectOn
+        case .anchor: return anchorOn
+        default: return true
+        }
     }
 
     public var wheelMods: Mods? { Config.wheelModsOf(wheelZoomMods) }
@@ -212,5 +237,6 @@ public enum RenderScaling: Int, CaseIterable, Sendable {
 }
 
 public enum Action: String, CaseIterable {
-    case zoomIn, zoomOut, quickZoom, panLeft, panRight, panUp, panDown, inspect, hideCursor, quit
+    // The toggles' order matters: on a shared combo the first one fires and leads (`toggleRiders`).
+    case zoomIn, zoomOut, quickZoom, panLeft, panRight, panUp, panDown, inspect, hideCursor, anchor, quit
 }

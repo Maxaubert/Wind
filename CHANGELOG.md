@@ -3,6 +3,10 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version. See `docs/architecture/11-build-test-release.md`.
 
+## 0.34.1
+
+- Fixed: the update panel now shares its code with Wind for Mac. Nothing changes on screen.
+
 ## 0.34.0
 
 - New: Actions. Give a program its own settings, used while it is in front or while it runs. It replaces profiles.

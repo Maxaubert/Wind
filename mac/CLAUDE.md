@@ -26,6 +26,7 @@ How the macOS zoom behaves and why: `docs/architecture.md`. Keep it in step with
 - `python3 scripts/e2e_menubar.py`: the menu bar panel ON SCREEN with real input (vmouse, sudo): placement under the icon, hover, slider and toggle writes, Esc, outside click, icon clicks, the right-click menu.
 - `python3 scripts/e2e.py`: e2e checks; builds and runs the test app in place of the installed one, restores it after.
 - `python3 scripts/e2e_mouse.py`: real-HID pointer e2e via `tools/vmouse` (Karabiner, sudo).
+- `python3 scripts/e2e_anchor.py`: Anchor to centre with real HID (vmouse, sudo): fixed view, zoom-out, Inspect, shared keys.
 - `python3 scripts/e2e_caret.py`: real typing in TextEdit, Terminal, Safari, Chrome, Claude Code
   (unlocked screen; types only into its own WINDTEST window, never presses Enter).
 - `python3 scripts/e2e_secure.py`: binds under Secure Input (password fields): a held key ends, mouse buttons still zoom (vmouse, sudo).

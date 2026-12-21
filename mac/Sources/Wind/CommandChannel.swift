@@ -25,6 +25,7 @@ import WindCore
 //   settings offscreen on|off  later opens place the window off every display, without focus
 //   settings js <base64>       run the decoded JS (an async function body) in the settings page;
 //                              the result goes to js.json (scripts/e2e_settings.py)
+//   drawshare hidden|shown     render's overlay left out of other apps' captures (shipped) or not
 //   state                      just write state.json  quit
 
 enum CommandChannel {
@@ -68,6 +69,7 @@ enum CommandChannel {
         case "settings": app.testSettings(Array(w.dropFirst()))   // settings [onboard|close] | settings js <base64>
         case "panel": app.testPanel(Array(w.dropFirst()))   // panel open|close | panel js <base64>
         case "menu": app.testMenu(w.count > 1 ? Double(w[1]) ?? 2 : 2)   // menu <secs>: Wind's own menu-bar menu, closed after secs
+        case "drawshare": DrawZoom.shared.setHiddenFromCapture(w.count < 2 || w[1] != "shown")
         case "login": app.perform(Selector(("toggleLogin")))
         case "fixzoom": app.perform(Selector(("turnOffSystemZoom")))
         case "pressbutton":

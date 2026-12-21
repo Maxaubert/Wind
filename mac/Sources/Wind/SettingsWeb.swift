@@ -27,8 +27,11 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
     var macAction: ((String, String) -> Void)?
 
     /// Show the settings (or the first-run setup with `onboard`).
-    func show(config: Config, save: @escaping (Config) -> Void, fixZoom: @escaping () -> Void, onboard: Bool = false) {
+    /// `openUpdate`: opened by the startup update check, so the page shows the update panel at once.
+    func show(config: Config, save: @escaping (Config) -> Void, fixZoom: @escaping () -> Void, onboard: Bool = false,
+              openUpdate: Bool = false) {
         self.config = config; self.save = save; self.fixZoom = fixZoom
+        pendingOpenUpdate = openUpdate && !onboard
         if onboard {
             resumeSetup = UserDefaults.standard.bool(forKey: SettingsWindowController.setupInProgressKey)
             onboarding = true
@@ -38,6 +41,7 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
         }
         if let w = window, let web {
             if onboard { load(web, onboard: true) }
+            else if pendingOpenUpdate { pendingOpenUpdate = false; send(["type": "showUpdate"]) }
             present(w)
             return
         }
@@ -106,6 +110,8 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
     private var lastStatus = ""
     /// The window shows the first-run setup: closing it counts as skipping (writes onboarded).
     private var onboarding = false
+    /// The open window shows the first-run setup (the startup update check leaves it alone).
+    var isOnboarding: Bool { onboarding && isOpen }
     static let setupInProgressKey = "setupInProgress"
     /// Wind is quitting: a window closing now is not the user ending the setup.
     private var terminating = false
@@ -114,6 +120,8 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
     private var terminateObserver: NSObjectProtocol?
 
     var isOpen: Bool { window?.isVisible == true }
+    /// The next page load opens the update panel (used once: a reloaded page does not open it again).
+    private var pendingOpenUpdate = false
 
     private func load(_ web: WKWebView, onboard: Bool) {
         // First paint without a round trip: the page reads window.__windInit once (bridge.js getSession).
@@ -124,7 +132,8 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
         }
         let resume = onboard && resumeSetup
         let initJSON = json(["values": Self.values(config), "saved": Self.values(config), "runningModel": runningEngine(),
-                             "mac": macStatus(), "resume": resume])
+                             "mac": macStatus(), "resume": resume, "openUpdate": pendingOpenUpdate && !onboard])
+        pendingOpenUpdate = false
         let ucc = web.configuration.userContentController
         ucc.removeAllUserScripts()
         ucc.addUserScript(WKUserScript(source: "window.__windInit = \(initJSON);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -158,6 +167,8 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
             default: break
             }
         case "openIni": NSWorkspace.shared.open(Paths.config)
+        case "checkUpdate": Updater.check { [weak self] msg in self?.send(msg) }
+        case "openRelease": Updater.openRelease(s("version"))
         case "exportDiagnostics": exportDiagnostics()
         case "getMacStatus": pushMacStatus()
         case "macAction":

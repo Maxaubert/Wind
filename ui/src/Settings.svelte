@@ -7,7 +7,7 @@
   import './design/tokens.css';
   import '$shared/design/themes.css';
   import { groups } from './settings-schema.js';
-  import { getSession, setConfig, openIni, exportDiagnostics, openRepo, windowControl, onMessage } from './bridge.js';
+  import { getSession, setConfig, openIni, exportDiagnostics, openRepo, windowControl, onMessage, post } from './bridge.js';
   import { fill } from './session.js';
   import { parseActions, writeActions } from './actions/actionsModel.js';
   import { themes, normalizePalette } from '$shared/design/themes.js';
@@ -15,9 +15,10 @@
   import { capturing } from '$shared/lib/capture.js';
   import TitleBar from './shell/TitleBar.svelte';
   import Sidebar from '$shared/shell/Sidebar.svelte';
-  import UpdateButton from './update/UpdateButton.svelte';
-  import UpdatePanel from './update/UpdatePanel.svelte';
-  import { update, check as checkUpdate, listen as listenUpdate } from './update/update.svelte.js';
+  import UpdateButton from '$shared/update/UpdateButton.svelte';
+  import UpdatePanel from '$shared/update/UpdatePanel.svelte';
+  import { update, check as checkUpdate, listen as listenUpdate, useBridge } from '$shared/update/update.svelte.js';
+  useBridge({ post, onMessage, windowControl });
   import ScrollChip from '$shared/shell/ScrollChip.svelte';
   import Banner from '$shared/shell/Banner.svelte';
   import Card from '$shared/shell/Card.svelte';
@@ -289,7 +290,7 @@
             buttons={[{ label: 'Cancel', onClick: cancelHighRes },
                       { label: 'Use Smooth', kind: 'primary', onClick: acceptHighRes }]} />
   {/if}
-  {#if update.open}<UpdatePanel version={VERSION || '0.34.0'} />{/if}
+  {#if update.open}<UpdatePanel version={VERSION || '0.34.0'} hint="Download opens the release page. Run Wind-Setup-x64.exe from there." />{/if}
   {#if adding}<AddProgram onPick={addProgram} onClose={() => (adding = false)} />{/if}
 
   {#if restartError}

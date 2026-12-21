@@ -138,6 +138,47 @@ test.describe('the Hotkeys page', () => {
     await expect(r.getByRole('button', { name: 'Set pan modifiers' })).toBeVisible();
   });
 
+  test('a combination another action uses is refused and the box keeps listening', async ({ page }) => {
+    const r = row(page, 'hideCursor');
+    await r.getByRole('button', { name: 'Set Hide pointer key' }).click();
+    await page.keyboard.press('Control+Alt+Equal');   // Zoom in's key in this mock
+    await expect(r.locator('.refusal')).toHaveText('⌃⌥= is already used by Zoom in. Press another, or change Zoom in first.');
+    await r.locator('.ghost').click({ button: 'middle' });
+    await expect(r.locator('.refusal')).toHaveCount(0);
+    await expect.poll(() => live(page, 'hideCursor')).toBe('mouse2');
+    // The toggles may share a key (Windows #632): Anchor to centre takes Inspect's key.
+    const a = row(page, 'anchor');
+    await a.getByRole('button', { name: 'Set Anchor to centre key' }).click();
+    await page.keyboard.press('Control+Alt+KeyI');   // Inspect's key in this mock
+    await expect(a.locator('.refusal')).toHaveCount(0);
+    await expect.poll(() => live(page, 'anchor')).toBe('ctrl+opt+i');
+    // Cmd+Esc is Quit Wind's, though Quit has no row; and Zoom out may not take Zoom in's button.
+    const z = row(page, 'zoomOut');
+    await z.locator('.kchg').first().click();
+    await page.keyboard.press('Meta+Escape');
+    await expect(z.locator('.refusal')).toContainText('already used by Quit Wind');
+    await page.keyboard.press('Control+Alt+Equal');
+    await expect(z.locator('.refusal')).toContainText('already used by Zoom in');
+    await page.keyboard.press('Escape');
+    expect(await wrote(page, 'zoomOut')).toBeUndefined();
+  });
+
+  test('pan: arrow keys another action uses are refused', async ({ page }) => {
+    const h = row(page, 'hideCursor');
+    await h.getByRole('button', { name: 'Set Hide pointer key' }).click();
+    await page.keyboard.press('Control+Shift+ArrowUp');
+    await expect.poll(() => live(page, 'hideCursor')).toBe('ctrl+shift+up');
+    const r = row(page, '__pan');
+    await r.locator('.kchg').click();
+    await page.keyboard.down('Control');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('Control');
+    await expect(r.locator('.refusal')).toContainText('already used by Hide pointer');
+    expect(await wrote(page, 'panLeft')).toBeUndefined();
+  });
+
   test('recording pauses Wind\'s hotkeys and resumes them after', async ({ page }) => {
     await row(page, 'inspect').locator('.kchg').first().click();
     await page.keyboard.press('Escape');
@@ -162,4 +203,37 @@ test('a bind Wind ignores shows struck through so it can be removed', async ({ p
   const r = row(page, 'inspect');
   await expect(r.locator('.kchg .kc').first()).toHaveClass(/bad/);
   await expect(r.locator('.kchg').first()).toHaveAttribute('aria-label', /not used/);
+});
+
+test('an extra key\'s switch turns its bind off without losing it, and a switched-off bind is no clash', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  for (const k of ['__pan', 'hideCursor', 'inspect', 'anchor']) await expect(row(page, k).getByRole('switch')).toBeChecked();
+  await expect(row(page, 'zoomIn').getByRole('switch')).toHaveCount(0);   // zoom has no switch
+  // Inspect on: Zoom out may not take its combination.
+  const z = row(page, 'zoomOut');
+  await z.getByRole('button', { name: 'Add Zoom out key' }).click();
+  await page.keyboard.press('Control+Alt+KeyI');
+  await expect(z.locator('.refusal')).toContainText('already used by Inspect mode');
+  await page.keyboard.press('Escape');
+  const r = row(page, 'inspect');
+  await r.getByRole('switch', { name: 'Inspect mode' }).uncheck({ force: true });
+  await expect.poll(() => live(page, 'inspectOn')).toBe('0');
+  await expect(r.locator('.kwrap')).toHaveClass(/off/);
+  expect(await live(page, 'inspect')).toBe('ctrl+opt+i');   // the bind stays
+  // Inspect off: the combination is free.
+  await z.getByRole('button', { name: 'Add Zoom out key' }).click();
+  await page.keyboard.press('Control+Alt+KeyI');
+  await expect.poll(() => live(page, 'zoomOut')).toBe('mouse3,ctrl+opt+minus,ctrl+opt+i');
+  await r.getByRole('switch', { name: 'Inspect mode' }).check({ force: true });
+  await expect.poll(() => live(page, 'inspectOn')).toBe('1');
+  await expect(r.locator('.kwrap')).not.toHaveClass(/off/);
+});
+
+test('the pan switch writes panKeysOn and keeps the pan binds', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  await row(page, '__pan').getByRole('switch', { name: 'Pan with the arrow keys' }).uncheck({ force: true });
+  await expect.poll(() => live(page, 'panKeysOn')).toBe('0');
+  expect(await wrote(page, 'panLeft')).toBeUndefined();
 });

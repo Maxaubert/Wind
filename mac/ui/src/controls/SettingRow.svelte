@@ -47,14 +47,20 @@
         <Select {value} options={row.options} labels={row.optionLabels} {disabled}
                 onChange={onChange} labelledby={labelId} describedby={descId} />
       {:else if row.type === 'keybind'}
-        <!-- No on/off switches on the Mac: an empty binding is off. The wheel row (row.wheelMods) is a Bindings row too. -->
-        <span class="kwrap">
+        <!-- Extra keys carry an on/off switch right of the binding (row.onKey); off dims the binding, kept in
+             config.json. The wheel row (row.wheelMods) is a Bindings row too. -->
+        <span class="kwrap" class:off={row.onKey && String(values[row.onKey]) === '0'}>
           {#if row.panArrows}
             <PanBinding {row} {values} {live} {disabled} labelledby={withValue} describedby={descId} {valueId} />
           {:else}
             <Bindings {row} {values} {live} {disabled} labelledby={withValue} describedby={descId} {valueId} />
           {/if}
         </span>
+        {#if row.onKey}
+          <span class="ksep" aria-hidden="true"></span>
+          <Toggle value={values[row.onKey] ?? 1} {disabled} onChange={(v) => onSet(row.onKey, v)}
+                  labelledby={labelId} describedby={descId} />
+        {/if}
       {:else if row.type === 'palette'}
         <ThemePicker value={value ?? 'grey'} onChange={onChange}
                      labelledby={labelId} describedby={descId} />

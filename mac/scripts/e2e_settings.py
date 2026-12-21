@@ -5,8 +5,9 @@
 Drives the real page through the test-only channel command `settings js <base64>` (runs JavaScript in
 the page, result in js.json), then checks config.json and the config Wind runs on (state.json).
 Covers: the page loads, a slider, a toggle and a select write config.json and Wind reloads them, a
-keybind recorded on the page works as a real hotkey, an edit made elsewhere reaches the page, the
-macOS status shows, the Menu bar page writes its switches and lists, the first-run setup opens with
+keybind recorded on the page works as a real hotkey (and one another action uses is refused), an edit made elsewhere reaches the page, the
+macOS status shows, the Menu bar page writes its switches and lists, Check for updates answers from
+GitHub (needs the network; an error answer passes too), the first-run setup opens with
 ?mode=onboard and writes onboarded.
 Screenshots of every page go to build/settings-shots/ (checked by eye).
 
@@ -150,6 +151,18 @@ ctl("level 1"); time.sleep(0.2)
 ctl("post key ctrl+opt+k down"); time.sleep(0.5); s = ctl("post key ctrl+opt+k up", wait=0.4)
 check("the new hotkey zooms in", s["level"] > 1.3, f"level {s['level']:.2f}")
 ctl("level 1"); time.sleep(0.2)
+# Zoom in's new key is refused on Zoom out (the tap would fire only one of them); the box keeps listening.
+before_out = cfg().get("zoomOut")
+js("""document.querySelector('[data-key="zoomOut"] .kc.ghost').click();
+window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyK', key: 'k', ctrlKey: true, altKey: true, bubbles: true }));
+return true""")
+msg = until(lambda: js("const r = document.querySelector('[data-key=\"zoomOut\"] .refusal'); return r ? r.textContent : ''"))
+check("a key another action uses is refused", "already used by Zoom in" in (msg or ""), str(msg))
+listening = js("return document.querySelectorAll('[data-key=\"zoomOut\"] .kc.live').length")
+check("the refused box keeps listening", listening == 1, str(listening))
+js("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true })); return true")
+time.sleep(0.3)
+check("the refused key is not written", cfg().get("zoomOut") == before_out, str(cfg().get("zoomOut")))
 # Through the bridge directly as well (the host types and clamps the value).
 js("window.webkit.messageHandlers.wind.postMessage({ type: 'setConfig', key: 'zoomOut', value: 'ctrl+opt+j, f13' }); return true")
 check("bridge setConfig writes a bind list", bool(until(lambda: cfg().get("zoomOut") == ["ctrl+opt+j", "f13"])), str(cfg().get("zoomOut")))
@@ -163,6 +176,18 @@ prompt = until(lambda: js("const d = document.querySelector('[role=dialog]'); re
 check("a refused value shows the prompt", bool(prompt) and "maxLevel" in prompt, str(prompt))
 js("[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Close').click(); return true")
 check("the prompt closes", bool(until(lambda: js("return !document.querySelector('[role=dialog]')"))))
+
+# ---- an extra key's on/off switch (Windows' extra-key switches) ----------------------------------------
+go("hotkeys")
+n = js("return document.querySelectorAll('main input[role=switch]').length")
+check("the four extra keys carry a switch", n == 4, str(n))
+js("document.querySelector('[data-key=\"inspect\"] input[role=switch]').click(); return true")
+check("the switch writes inspectOn", bool(until(lambda: cfg().get("inspectOn") is False)), str(cfg().get("inspectOn")))
+check("Wind reloads the switch", bool(until(lambda: running("inspectOn") is False)), str(running("inspectOn")))
+check("the bind is kept", cfg().get("inspect") == ["ctrl+opt+j"], str(cfg().get("inspect")))
+check("the switched-off binding is dimmed", bool(js("return document.querySelector('[data-key=\"inspect\"] .kwrap').classList.contains('off')")))
+js("document.querySelector('[data-key=\"inspect\"] input[role=switch]').click(); return true")
+check("the switch turns it back on", bool(until(lambda: cfg().get("inspectOn") is True)), str(cfg().get("inspectOn")))
 
 # ---- an edit made elsewhere reaches the page ---------------------------------------------------------------
 go("zoom")
@@ -206,6 +231,21 @@ js("const i = document.querySelector('.side .search input'); i.value = 'zoom'; i
 time.sleep(0.5)
 check("screenshot search", shot("search"))
 js("const i = document.querySelector('.side .search input'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); return true")
+
+# ---- update check (real GitHub: the newest mac-v release against this build) -------------------------------
+go("about")
+js("document.querySelector('[data-key=\"__checkUpdate\"] button').click(); return true")
+title = until(lambda: js("const d = document.querySelector('[role=dialog] h2'); return d && !/Checking/.test(d.textContent) ? d.textContent : ''"), timeout=15)
+version = open(os.path.join(ROOT, "VERSION")).read().strip()
+check("Check for updates answers from GitHub", title in ("Wind is up to date", "Could not check for updates") or title.startswith("Wind "), str(title))
+if title.startswith("Wind ") and title != "Wind is up to date":
+    newer = title.split(" ", 1)[1]
+    check("an offered update is a newer mac-v version", tuple(map(int, newer.split("."))) > tuple(map(int, version.split("."))), newer)
+    check("a real update offers Download, never Install",
+          js("const b = [...document.querySelectorAll('[role=dialog] button')].map((e) => e.textContent); return b.includes('Download') && !b.includes('Install')"))
+check("screenshot update", shot("update"))
+js("[...document.querySelectorAll('[role=dialog] button')].find((b) => /OK|Close|Later/.test(b.textContent)).click(); return true")
+check("the update panel closes", bool(until(lambda: js("return !document.querySelector('[role=dialog]')"))))
 
 # ---- first-run setup ---------------------------------------------------------------------------------------
 set_config(onboarded=False)

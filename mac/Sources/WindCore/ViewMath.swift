@@ -22,6 +22,26 @@ public func clampCenter(_ c: Pt, level: Double, screen: Sz) -> Pt {
     return Pt(min(max(c.x, vw / 2), screen.w - vw / 2), min(max(c.y, vh / 2), screen.h - vh / 2))
 }
 
+/// Anchor to centre (Windows #512, fixed_view.h): the anchored view sits on the screen centre, clamped
+/// like any view (a no-op at any level >= 1; the Mac has no MPO wall). Nothing moves it.
+public func fixedViewCentre(level: Double, screen: Sz) -> Pt {
+    clampCenter(Pt(screen.w / 2, screen.h / 2), level: level, screen: screen)
+}
+
+/// Is the anchor in effect this tick? Only while zoomed, and Inspect wins (Windows' `t.fixedEff`).
+public func anchorEffective(on: Bool, level: Double, inspect: Bool) -> Bool {
+    on && level > 1.0001 && !inspect
+}
+
+/// Is a desktop point within `margin` points of the shown view's edge (or outside it)? macOS keeps a
+/// zoomed pointer inside the view, so an anchored view pins the pointer at its edge while the hand moves
+/// on: the lock detector must not take that for a game holding it (as a screen edge, Windows #512).
+public func nearViewEdge(_ p: Pt, centre c: Pt, level: Double, screen: Sz, margin: Double) -> Bool {
+    let lv = max(1.0, level)
+    let hw = screen.w / lv / 2, hh = screen.h / lv / 2
+    return p.x < c.x - hw + margin || p.x > c.x + hw - margin - 1 || p.y < c.y - hh + margin || p.y > c.y + hh - margin - 1
+}
+
 /// The cursor's visible body around its hotspot, so the edge band is measured to the body.
 public struct CursorBody: Equatable {
     public var l = 0.0, t = 0.0, r = 0.0, b = 0.0

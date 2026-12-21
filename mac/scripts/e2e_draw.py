@@ -32,6 +32,52 @@ L = log_since(n0)
 check("draw engine: capture starts", any("draw engine: capturing" in l for l in L), "".join(l for l in L if "draw engine" in l or "ERROR" in l)[-300:])
 check("draw engine: the overlay is left out of its own capture", any("overlay excluded (1 window)" in l for l in L))
 
+# Other apps' captures get the unzoomed desktop, as on Windows (WDA_EXCLUDEFROMCAPTURE): the overlay has
+# sharingType none, so screenshots and agents that operate the computer from screenshots
+# see the screen as Transform and Backdrop leave it. The test build keeps the overlay capturable for the
+# ground-truth tools (WIND_DRAW_CAPTURABLE=1); `drawshare hidden` is the shipped state. Wind's test card
+# (tools/scalecard) at 1x is the reference; a zoomed capture of it differs by far more.
+import numpy as np
+from PIL import Image
+import scaling
+
+def card_crop(a):
+    x, y, w, h = scaling.CARD_RECT
+    return a[(y + 8) * 2:(y + h - 8) * 2, (x + 8) * 2:(x + w - 8) * 2].astype(np.int16)
+
+def shots(tag):
+    ppm = scaling.grab(os.path.join(scaling.OUT, f"share_{tag}.ppm"))            # ScreenCaptureKit, a fresh stream
+    png = os.path.join(scaling.OUT, f"share_{tag}.png")
+    subprocess.run(["screencapture", "-x", png], check=True)
+    return card_crop(scaling.read_ppm(ppm)), card_crop(np.asarray(Image.open(png).convert("RGB")))
+
+def diff(a, b): return float(np.abs(a - b).mean()) if a.shape == b.shape else 999.0
+
+scaling.build()
+card = scaling.show_card(40)
+try:
+    ctl("level 1"); time.sleep(0.4); ctl(f"warp {scaling.CARD_CENTRE[0]} {scaling.CARD_CENTRE[1]}"); time.sleep(0.5)
+    sck1, sc1 = shots("1x")
+    ctl("level 4"); time.sleep(1.2)
+    ctl("drawshare hidden"); time.sleep(0.4)
+    f0 = ctl("state")["drawFrames"]
+    sckh, sch = shots("hidden")
+    ctl("warp %d %d" % (scaling.CARD_CENTRE[0] + 20, scaling.CARD_CENTRE[1])); time.sleep(0.4)
+    s = ctl("state")
+    check("draw engine: hidden from other apps' capture, the overlay still draws (its own capture works)",
+          s["drawn"] and s["drawHiddenFromCapture"] and s["drawCapturing"] and s["drawFrames"] > f0 and s["sky"]["scale"] == 4,
+          f"drawn {s['drawn']} hidden {s['drawHiddenFromCapture']} capturing {s['drawCapturing']} frames {f0} -> {s['drawFrames']} sky {s['sky']}")
+    check("draw engine: ScreenCaptureKit of another process sees the unzoomed desktop", diff(sckh, sck1) < 3, f"mean difference to 1x {diff(sckh, sck1):.2f}")
+    check("draw engine: screencapture sees the unzoomed desktop", diff(sch, sc1) < 3, f"mean difference to 1x {diff(sch, sc1):.2f}")
+    ctl("drawshare shown"); time.sleep(0.4)
+    ctl(f"warp {scaling.CARD_CENTRE[0]} {scaling.CARD_CENTRE[1]}"); time.sleep(0.4)
+    scks, scs = shots("shown")
+    check("draw engine: capturable (test builds), a capture sees the zoom (the check above is meaningful)",
+          diff(scks, sck1) > 10 and diff(scs, sc1) > 10, f"mean difference to 1x: ScreenCaptureKit {diff(scks, sck1):.2f}, screencapture {diff(scs, sc1):.2f}")
+finally:
+    ctl("drawshare " + ("shown" if os.environ.get("WIND_DRAW_CAPTURABLE", "1") == "1" else "hidden"))
+    ctl("level 1"); time.sleep(0.4); card.kill()
+
 # The pointer moves at its own 1x speed at any level (macOS is not zoomed).
 ctl("level 1"); time.sleep(0.3); ctl("warp 700 500"); time.sleep(0.2)
 a = ctl("state")["pointer"]; mv(10, 0); time.sleep(0.15); ref = ctl("state")["pointer"][0] - a[0]

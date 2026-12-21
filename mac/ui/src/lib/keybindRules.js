@@ -70,7 +70,7 @@ export function checkBindText(text) {
 export const BIND_KEYS = [
   ['zoomIn', 'Zoom in'], ['zoomOut', 'Zoom out'], ['quickZoom', 'Quick zoom'],
   ['panLeft', 'Pan left'], ['panRight', 'Pan right'], ['panUp', 'Pan up'], ['panDown', 'Pan down'],
-  ['inspect', 'Inspect mode'], ['hideCursor', 'Hide pointer'],
+  ['inspect', 'Inspect mode'], ['hideCursor', 'Hide pointer'], ['anchor', 'Anchor to centre'],
 ];
 export const splitBinds = (v) => String(v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -94,6 +94,37 @@ export function droppedBinds(cfg) {
   }
   return out;
 }
+
+// Two actions on one combo (Binds.swift bindPairVerdict; both tested against the fixture's "pair" lines).
+// The tap fires only the first action whose bind matches the trigger and EXACTLY the held modifiers, so
+// the other one would never fire: a clash. Different modifiers never meet, and one action may repeat a bind.
+// The three toggles may share a combo: one press toggles all of them (Windows #632, toggleRiders).
+const TOGGLES = new Set(['inspect', 'hideCursor', 'anchor']);
+export function bindPairVerdict(a, ba, b, bb) {
+  if (a === b || (ba.key === undefined && ba.mouse === undefined)) return 'apart';
+  if (formatBind(ba) !== formatBind(bb)) return 'apart';
+  return TOGGLES.has(a) && TOGGLES.has(b) ? 'share' : 'clash';
+}
+// Every action bind Settings can meet: the rows, plus Quit (not on the page; Config.swift's default).
+const QUIT_DEFAULT = 'cmd+escape';
+// The on/off switch of each list that has one (Config.swift isOn); a switched-off list counts as unbound,
+// as Config.binds() leaves it out.
+export const BIND_SWITCH = { panLeft: 'panKeysOn', panRight: 'panKeysOn', panUp: 'panKeysOn', panDown: 'panKeysOn',
+  hideCursor: 'hideCursorOn', inspect: 'inspectOn', anchor: 'anchorOn' };
+const switchedOff = (cfg, key) => BIND_SWITCH[key] && String(cfg[BIND_SWITCH[key]] ?? '1') === '0';
+// The label of the action (other than `action`) already on bind `b` in config `cfg`, or null.
+export function findBindClash(cfg, action, b) {
+  for (const [key, label] of [...BIND_KEYS, ['quit', 'Quit Wind']]) {
+    if (switchedOff(cfg, key)) continue;
+    const v = key === 'quit' && cfg.quit === undefined ? QUIT_DEFAULT : cfg[key];
+    for (const t of splitBinds(v)) {
+      const o = parseBind(t);
+      if (o && bindPairVerdict(action, b, key, o) === 'clash') return label;
+    }
+  }
+  return null;
+}
+export const clashText = (what, label) => `${what} is already used by ${label}. Press another, or change ${label} first.`;
 
 // Why a press was refused, in plain words (shown under the box and spoken). `what` is the readable
 // combination ("⌥A", "Left click").
