@@ -207,6 +207,12 @@ followed by its own switch.
 - The tick sleeps after 30 idle ticks while zoomed. Mouse moves, binds, the wheel, buttons and
   caret events wake it.
 - A tap timeout stops held actions but keeps swallowing their repeats and ups (`InputRouter.stopAll`).
+- Secure Input (a focused password field: Bitwarden's unlock window, Terminal's Secure Keyboard Entry)
+  hides every key from Wind: the tap, IOHIDManager values and `CGEventSource.keyState` all read nothing
+  (measured with real HID, 2026-12-21). A bound key held as it turns on never sends its up, so each tick
+  that a key is held checks `IsSecureEventInputEnabled()` and ends key actions (`InputRouter.releaseKeys`,
+  not orphaned, so the next press works). Mouse buttons still arrive: bind zoom to a mouse button (not a
+  Karabiner key) to zoom inside password fields. Test: `scripts/e2e_secure.py`.
 - A trackpad gesture is zoom or scroll as decided when it begins, momentum included. Releasing the keys
   mid-gesture keeps it a zoom; pressing them mid-gesture turns it into one from there (owner 2026-11-22: a
   swipe begun a moment before the key did nothing until the fingers lifted), and its end still goes to the app.
@@ -690,7 +696,9 @@ plain `f8`/`f9`. A Karabiner rule limited to vendor 5426 / product 170 maps F9 -
 Ctrl+C would interrupt). The rule lives in `~/.config/karabiner/karabiner.json`, not in this repo.
 
 macOS has key codes for F1-F20 only, so Wind cannot bind F21-F24. A second rule in the same file
-(all devices, 2026-12-13) maps F24 -> F13 and F23 -> F16 (F14/F15 are macOS brightness keys). A plain F1-F12 is a media key on the Mac (F1 =
+(all devices, 2026-12-13) maps F24 -> F13 and F23 -> F16 (F14/F15 are macOS brightness keys).
+Since 2026-12-21 it maps F24 -> mouse button 9 and F23 -> button 10 instead (Wind `mouse8` zoom in, `mouse9` zoom out):
+keys never reach Wind under Secure Input (password fields), mouse buttons do. Backups: `karabiner.json.bak-2026-12-21`, `config.json.bak-2026-12-21`. A plain F1-F12 is a media key on the Mac (F1 =
 brightness) unless Fn is held or "Use F1, F2, etc. keys as standard function keys" is on.
 
 ## The tick's phases (`Magnifier.step`, 2026-11-18)

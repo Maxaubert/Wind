@@ -56,6 +56,23 @@ public struct InputRouter {
         return held
     }
 
+    /// Are any keyboard keys held or still swallowed? (Mouse buttons are not keys.)
+    public var holdsKeys: Bool {
+        swallowed.keys.contains { if case .key = $0 { return true } else { return false } }
+            || orphaned.contains { if case .key = $0 { return true } else { return false } }
+    }
+
+    /// Forget every keyboard key (held or orphaned) and return the actions they held. Secure Input
+    /// (a focused password field) hides keys from every non-root process, the tap included, so their
+    /// ups never come: a held zoom key would run until the field lost focus. Mouse buttons still
+    /// arrive and stay held. Not orphaned: no up will come to clear it, and the next press must work.
+    public mutating func releaseKeys() -> [Action] {
+        var held: [Action] = []
+        for (t, a) in swallowed { if case .key = t { held.append(a); swallowed[t] = nil } }
+        orphaned = orphaned.filter { if case .key = $0 { return false } else { return true } }
+        return held
+    }
+
     /// Stop every held action but keep swallowing the triggers' repeats and ups (tap timeout:
     /// keys still down must not leak their auto-repeat or release into the app).
     public mutating func stopAll() -> [Action] {

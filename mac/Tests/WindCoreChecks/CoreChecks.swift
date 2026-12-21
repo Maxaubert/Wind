@@ -228,6 +228,25 @@ struct BindTests {
         expect(r.triggerUp(.key(0x18)).0 == false)
     }
 
+    func secureInputReleasesKeysOnly() {
+        var r = InputRouter()
+        r.setBinds([.zoomIn: [parseBind("f13")!], .zoomOut: [parseBind("mouse3")!], .panLeft: [parseBind("f16")!]])
+        expect(!r.holdsKeys)
+        _ = r.triggerDown(.key(0x69), mods: [])                          // F13
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.holdsKeys)
+        expect(r.releaseKeys() == [.zoomIn])
+        expect(!r.isHeld(.zoomIn) && r.isHeld(.zoomOut))                 // the button still holds
+        expect(!r.holdsKeys)
+        expect(r.triggerDown(.key(0x69), mods: []) == (true, .down(.zoomIn)))   // next press works
+        _ = r.stopAll()                                                  // tap timeout: orphans
+        expect(r.holdsKeys)
+        _ = r.releaseKeys()
+        expect(!r.holdsKeys)
+        expect(r.triggerDown(.key(0x69), mods: []) == (true, .down(.zoomIn)))   // not swallowed dead
+        expect(r.triggerUp(.mouse(3)) == (true, nil))                    // the button's orphan stays
+    }
+
     /// The shared rule cases (Tests/fixtures/mac_keybind_cases.txt), also run by the settings page's
     /// `npm run test:rules` against ui/src/lib/keybindRules.js.
     func sharedRuleCases() throws {

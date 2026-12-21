@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
 import AppKit
+import Carbon
 import CoreGraphics
 import WindCore
 
@@ -740,6 +741,7 @@ final class Magnifier {
         if lastTick != 0 { tickRing.push(Float((now - lastTick) * 1000)) }
         lastTick = now
 
+        releaseKeysUnderSecureInput()
         zoom.direction = resolveDirection(inHeld: held(.zoomIn), outHeld: held(.zoomOut))
         // Render engine, cold start (first zoom, or after a minute at 1x stopped the capture): hold the
         // level at 1x until a captured frame is at hand, so the overlay shows the zoom from its first
@@ -1866,6 +1868,17 @@ final class Magnifier {
     func setHeld(_ a: Action, _ down: Bool) {
         if down { simHeld.insert(a) } else { simHeld.remove(a) }
         wake()
+    }
+
+    /// A password field (Secure Input, e.g. Bitwarden's unlock window) hides every key from the tap,
+    /// even raw HID and CGEventSource key state (measured 2026-12-21). A bound key held as it turns on
+    /// never sends its up: end its action now instead of zooming on until the field closes. Mouse
+    /// button binds still arrive and keep working.
+    private func releaseKeysUnderSecureInput() {
+        guard router.holdsKeys, IsSecureEventInputEnabled() else { return }
+        let ended = router.releaseKeys()
+        for a in ended { edge(.up(a)) }
+        Log.info("Secure Input on (a password field): released held keys \(ended); key binds cannot work until it ends, mouse button binds still do")
     }
 
     private func held(_ a: Action) -> Bool { router.isHeld(a) || simHeld.contains(a) }
