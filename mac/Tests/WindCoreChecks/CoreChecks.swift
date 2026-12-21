@@ -224,8 +224,87 @@ struct BindTests {
         expect(r.stopAll() == [.zoomIn])
         expect(!r.isHeld(.zoomIn))
         expect(r.triggerDown(.key(0x18), mods: [], isRepeat: true) == (true, nil))   // repeat still swallowed
-        expect(r.triggerUp(.key(0x18)) == (true, nil))                               // up swallowed, no edge
+        // The up passes (#631): a press may have reached the app while the tap was off, and a lone key up is harmless.
+        expect(r.triggerUp(.key(0x18)) == (false, nil))
         expect(r.triggerUp(.key(0x18)).0 == false)
+    }
+
+    /// Windows #631 on the Mac: an up whose down reached macOS passes, so nothing stays held in the app.
+    func upPassesWhenSystemSawDown() {
+        var r = InputRouter()
+        r.setBinds([.zoomIn: [parseBind("f13")!], .zoomOut: [parseBind("mouse3")!]])
+        // A swallowed button down never sets macOS's state: its up is swallowed.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.triggerUp(.mouse(3), systemHeld: false) == (true, .up(.zoomOut)))
+        // macOS holds the button at the up (it saw a down Wind did not swallow): the up passes, the action still ends.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.triggerUp(.mouse(3), systemHeld: true) == (false, .up(.zoomOut)))
+        expect(!r.isHeld(.zoomOut))
+        // macOS already holds it at the down (it missed an up): the press zooms but passes, and so does its up.
+        expect(r.triggerDown(.mouse(3), mods: [], systemHeld: true) == (false, .down(.zoomOut)))
+        expect(r.isHeld(.zoomOut))
+        expect(r.triggerUp(.mouse(3)) == (false, .up(.zoomOut)))
+        expect(r.triggerDown(.mouse(3), mods: []) == (true, .down(.zoomOut)))         // the next press is swallowed again
+        expect(r.triggerUp(.mouse(3)) == (true, .up(.zoomOut)))
+
+        // Tap timeout with the button held: its up stays swallowed (no lone back-button up)...
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.stopAll() == [.zoomOut])
+        expect(r.triggerUp(.mouse(3), systemHeld: false) == (true, nil))
+        // ...unless macOS saw a new press while the tap was off.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        _ = r.stopAll()
+        expect(r.triggerUp(.mouse(3), systemHeld: true) == (false, nil))
+        // A fresh press after the up was lost while the tap was off: the orphan is stale, the press works.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        _ = r.stopAll()
+        expect(r.triggerDown(.mouse(3), mods: []) == (true, .down(.zoomOut)))
+        expect(r.triggerUp(.mouse(3)) == (true, .up(.zoomOut)))
+        _ = r.triggerDown(.key(0x69), mods: [])
+        _ = r.stopAll()
+        expect(r.triggerDown(.key(0x69), mods: [], isRepeat: true) == (true, nil))   // a repeat is the old press
+        expect(r.triggerDown(.key(0x69), mods: []) == (true, .down(.zoomIn)))        // a fresh press is new
+        expect(r.triggerUp(.key(0x69)) == (true, .up(.zoomIn)))
+        // A key that went to the app unbound and repeats as F13 is pressed: nothing is swallowed.
+        expect(r.triggerDown(.key(0x00), mods: []) == (false, nil))
+        expect(r.triggerUp(.key(0x00)) == (false, nil))
+    }
+
+    /// Settings records a keybind (binds suspended): downs pass unrouted, ups still balance.
+    func suspendedBindsKeepUpsBalanced() {
+        var r = InputRouter()
+        r.setBinds([.zoomIn: [parseBind("f13")!], .zoomOut: [parseBind("mouse3")!]])
+        // Held before recording starts: repeats and the up stay swallowed, and the up ends the action.
+        _ = r.triggerDown(.key(0x69), mods: [])
+        expect(r.passDown(.key(0x69), isRepeat: true) == (true, nil))
+        expect(r.triggerUp(.key(0x69)) == (true, .up(.zoomIn)))
+        // Pressed while recording: the page saw the down, so the up after recording ends passes.
+        expect(r.passDown(.key(0x69)) == (false, nil))
+        expect(r.triggerUp(.key(0x69)) == (false, nil))
+        // Its up was lost (released and pressed again unseen): the fresh down drops the record and ends the action.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.passDown(.mouse(3)) == (false, .up(.zoomOut)))
+        expect(!r.isHeld(.zoomOut))
+        expect(r.triggerUp(.mouse(3), systemHeld: true) == (false, nil))
+        // An orphan from a tap timeout is dropped by a fresh unrouted down too.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        _ = r.stopAll()
+        expect(r.passDown(.mouse(3)) == (false, nil))
+        expect(r.triggerUp(.mouse(3)) == (false, nil))
+        expect(r.orphaned.isEmpty && r.swallowed.isEmpty && r.passUp.isEmpty)
+    }
+
+    /// Binds changed while a trigger is down: the up follows what happened to the down.
+    func bindsChangedWhileHeld() {
+        var r = InputRouter()
+        r.setBinds([.zoomIn: [parseBind("f13")!]])
+        _ = r.triggerDown(.key(0x69), mods: [])                          // swallowed under the old binds
+        r.setBinds([.zoomIn: [parseBind("f14")!]])
+        expect(r.triggerUp(.key(0x69)) == (true, .up(.zoomIn)))          // the app never saw the down
+        expect(r.triggerDown(.key(0x71), mods: []) == (false, nil))       // F15 before it is bound: the app sees it
+        r.setBinds([.zoomIn: [parseBind("f14")!], .zoomOut: [parseBind("f15")!]])
+        expect(r.triggerDown(.key(0x71), mods: [], isRepeat: true) == (false, nil))
+        expect(r.triggerUp(.key(0x71)) == (false, nil))                  // so it sees the up
     }
 
     func secureInputReleasesKeysOnly() {

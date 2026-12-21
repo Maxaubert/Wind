@@ -206,7 +206,22 @@ followed by its own switch.
 - `placePointer` writes at the scale the compositor shows (`liveLevel`), never a new level.
 - The tick sleeps after 30 idle ticks while zoomed. Mouse moves, binds, the wheel, buttons and
   caret events wake it.
-- A tap timeout stops held actions but keeps swallowing their repeats and ups (`InputRouter.stopAll`).
+- A tap timeout stops held actions but keeps swallowing their repeats (`InputRouter.stopAll`). macOS disables
+  the tap when the main thread stalls about a second; events in that gap go to the apps and never reach Wind
+  (measured 2026-12-21: under 1 s they arrive late, still swallowable; past it they are lost). So an orphaned
+  key's up passes (a press may have reached the app in the gap; a lone key up is harmless), a button's up is
+  swallowed unless macOS holds the button, and a fresh press (a key that is no auto-repeat, or any button)
+  drops a stale orphan so it works normally.
+- An up whose down reached macOS always passes (Windows #631), or the input stays held in the app. For mouse
+  buttons the tap reads `CGEventSource.buttonState(.hidSystemState)`: inside the tap it is the state before
+  the event, and a swallowed down never sets it (measured with real HID, 2026-12-21). So an up while macOS
+  holds the button passes, and a down while it already holds it zooms but passes (`InputRouter.passUp`).
+  Keys have no readable state (`keyState` reads false), so they use the orphan and suspend rules.
+- While Settings records a keybind (`bindsSuspended`), downs reach the page unrouted and drop any record of
+  their trigger (`InputRouter.passDown`), so their ups pass later; ups still go through the router, so a held
+  action ends and a swallowed down's up stays swallowed. Binds changed while a trigger is down leave its
+  record alone: the up follows what happened to the down. In Wind's screenshot selection, ups of keys and
+  buttons the app saw go down before it began pass too.
 - Secure Input (a focused password field: Bitwarden's unlock window, Terminal's Secure Keyboard Entry)
   hides every key from Wind: the tap, IOHIDManager values and `CGEventSource.keyState` all read nothing
   (measured with real HID, 2026-12-21). A bound key held as it turns on never sends its up, so each tick

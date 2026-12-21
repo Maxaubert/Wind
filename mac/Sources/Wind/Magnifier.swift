@@ -307,7 +307,8 @@ final class Magnifier {
             return pass
         }
         // The Settings window is recording a keybind: Wind's binds must not fire or swallow the press.
-        if bindsSuspended && [.keyDown, .keyUp, .flagsChanged, .otherMouseDown, .otherMouseUp, .scrollWheel].contains(type) { return pass }
+        if bindsSuspended && [.flagsChanged, .scrollWheel].contains(type) { return pass }
+        if bindsSuspended, let r = suspendedEvent(type, e) { return r }
         let now = CACurrentMediaTime()
         // Render pan smoothing: a click lands where the (smoothed) cursor is drawn. macOS is not zoomed on
         // render, so the location is plain desktop points. Only presses and releases: at this tap a moved
@@ -335,12 +336,15 @@ final class Magnifier {
                                                   isRepeat: e.getIntegerValueField(.keyboardEventAutorepeat) != 0)
                 if let ed { edge(ed) }
                 if !sw && zoom.level > 1.0001 && (config.trackCaret || config.trackFocus) && !shooting { caret.pollSoon() }
-                if !sw && shooting { shot.swallowedUps.insert(code) }
+                // A repeat of a key pressed before the selection began: the app saw that down, so its up must pass.
+                if !sw && shooting && e.getIntegerValueField(.keyboardEventAutorepeat) == 0 { shot.swallowedUps.insert(code) }
                 return sw || shooting ? nil : pass
             } else {
                 let (sw, ed) = router.triggerUp(.key(code))
                 if let ed { edge(ed) }
-                return sw || shooting ? nil : pass
+                // The selection's own ups were taken in shotEvent (`swallowedUps`); any other up had its down
+                // reach the app, so it passes (#631).
+                return sw ? nil : pass
             }
 
         case .flagsChanged:
@@ -357,16 +361,17 @@ final class Magnifier {
 
         case .otherMouseDown:
             let n = Int(e.getIntegerValueField(.mouseEventButtonNumber))
-            let (sw, ed) = router.triggerDown(.mouse(n), mods: mods)
-            if let ed { edge(ed); return nil }
+            let (sw, ed) = router.triggerDown(.mouse(n), mods: mods, systemHeld: systemHolds(button: n))
+            if let ed { edge(ed); return sw || shooting ? nil : pass }
             if sw || shooting { return nil }
             lastButtonAt = now; keyAfterButton = false
             return pass
         case .otherMouseUp:
             let n = Int(e.getIntegerValueField(.mouseEventButtonNumber))
-            let (sw, ed) = router.triggerUp(.mouse(n))
+            let held = systemHolds(button: n)
+            let (sw, ed) = router.triggerUp(.mouse(n), systemHeld: held)
             if let ed { edge(ed) }
-            if sw || shooting { return nil }
+            if sw || (shooting && !held) { return nil }      // a button macOS holds gets its up (#631)
             lastButtonAt = now
             return pass
 
@@ -438,6 +443,37 @@ final class Magnifier {
         default:
             return pass
         }
+    }
+
+    /// macOS holds this mouse button down. Read inside the tap it is the state before this event, and a
+    /// down the tap swallowed never sets it (measured with real HID, 2026-12-21), so on an up it says the
+    /// app saw the down and needs the up (Windows #631). Keys have no such state (it reads false).
+    private func systemHolds(button n: Int) -> Bool {
+        guard (0..<32).contains(n), let b = CGMouseButton(rawValue: UInt32(n)) else { return false }
+        return CGEventSource.buttonState(.hidSystemState, button: b)
+    }
+
+    /// Bind keys and buttons while Settings records a keybind (`bindsSuspended`): downs reach the page
+    /// unrouted (`passDown` drops any record, so their ups pass later), while ups still go through the
+    /// router so a held action ends and a swallowed down's up stays swallowed. nil: not a bind event.
+    private func suspendedEvent(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>?? {
+        let r: (Bool, InputRouter.Edge?)
+        switch type {
+        case .keyDown:
+            r = router.passDown(.key(UInt16(e.getIntegerValueField(.keyboardEventKeycode))),
+                                isRepeat: e.getIntegerValueField(.keyboardEventAutorepeat) != 0)
+        case .keyUp:
+            r = router.triggerUp(.key(UInt16(e.getIntegerValueField(.keyboardEventKeycode))))
+        case .otherMouseDown:
+            r = router.passDown(.mouse(Int(e.getIntegerValueField(.mouseEventButtonNumber))))
+        case .otherMouseUp:
+            let n = Int(e.getIntegerValueField(.mouseEventButtonNumber))
+            r = router.triggerUp(.mouse(n), systemHeld: systemHolds(button: n))
+        default:
+            return nil
+        }
+        if let ed = r.1 { edge(ed) }
+        return .some(r.0 ? nil : Unmanaged.passUnretained(e))
     }
 
     /// A scroll went to the app while some modifiers were held but not a zoom set. Logged (at most every 2 s)
