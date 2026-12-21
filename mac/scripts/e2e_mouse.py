@@ -50,7 +50,10 @@ for lv in (4, 10):
 def gains():
     out = subprocess.run(["hidutil", "property", "--matching", '{"PrimaryUsagePage":1,"PrimaryUsage":2}',
                           "--get", "HIDMouseAcceleration"], capture_output=True, text=True).stdout
-    return [int(m) for m in re.findall(r"HIDMouseAcceleration\D+(\d+)", out)]
+    # One line per service; a service with no gain (a Universal Control mouse) prints "(null)". Matching
+    # across lines read the NEXT service's registry ID as a gain, and the reset check below then wrote
+    # that ID to every mouse as its speed (2026-12-21): parse each line on its own.
+    return [int(m.group(1)) for m in (re.search(r"HIDMouseAcceleration[ \t]+(\d+)[ \t]*$", l) for l in out.splitlines()) if m]
 base_gain = gains()
 check("a linear-mode mouse to raise", bool(base_gain), f"hidutil gains {base_gain}")
 for lv in (2, 4, 10):
