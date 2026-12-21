@@ -7,9 +7,9 @@
   // hover shows an x to remove. It writes the four pan lists (row.panKeys: panLeft, panUp, panRight,
   // panDown) as "<mods>+left" and so on in one live(patch); removing writes '' to all four (pan off).
   // Lists edited by hand into anything else read as "Custom keys" until recorded again.
-  import { refusalText } from '../lib/keybindRules.js';
+  import { refusalText, findBindClash, clashText } from '../lib/keybindRules.js';
   import { modsGlyphs, modsSpoken } from '../lib/bindNames.js';
-  import { panState, panPatch, panBinds, eventMods, bindVerdict } from '../lib/bindings.js';
+  import { panState, panPatch, panBinds, eventMods, bindVerdict, bindLabel, PAN_KEYS } from '../lib/bindings.js';
   import { setCapturing, capturing } from '$shared/lib/capture.js';
   import { captureBinds } from '../bridge.js';
   let { row, values = {}, live = () => {}, disabled = false, labelledby, describedby, valueId } = $props();
@@ -46,6 +46,12 @@
     for (const b of panBinds(m)) {
       const v = bindVerdict(b);
       if (v !== 'ok') { peak = []; refusal = refusalText(v, modsGlyphs(m) + ' + Arrow keys'); liveMsg = refusal; return; }
+    }
+    // An arrow combo another action already uses would leave one of them dead (findBindClash).
+    // panBinds(m)[i] is the arrow of PAN_KEYS[i].
+    for (const [i, b] of panBinds(m).entries()) {
+      const clash = findBindClash(values, PAN_KEYS[i], b);
+      if (clash) { peak = []; refusal = clashText(bindLabel(b), clash); liveMsg = refusal; return; }
     }
     live(panPatch(row, m));
     armed = false; refusal = ''; peak = [];

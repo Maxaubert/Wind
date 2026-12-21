@@ -7,7 +7,8 @@
   // Icons: flame = new, bolt = faster, wrench = fixed (owner, 2026-12-20). Coloured SVG, no emojis.
   import { dialog } from '$shared/lib/dialog.js';
   import { update, hide, install, cancelDownload, check, download, retry } from './update.svelte.js';
-  const { version: from = '' } = $props();
+  // hint: the line under a release Wind cannot install itself, saying what to get from the release page.
+  const { version: from = '', hint = 'Download opens the release page.' } = $props();
 
   const count = (k) => update.notes.filter((n) => n.kind === k).length;
   const MB = 1024 * 1024;
@@ -53,7 +54,7 @@
         {/each}
       </ul>
       <p class="meta">From {from}{update.sizeMb ? ' · ' + update.sizeMb + ' MB' : ''}</p>
-      {#if !update.canInstall}<p class="meta">Download opens the release page. Run Wind-Setup-x64.exe from there.</p>{/if}
+      {#if !update.canInstall}<p class="meta">{hint}</p>{/if}
       <div class="btns">
         <button type="button" class="chip" onclick={hide}>Later</button>
         <button type="button" class="chip primary" data-autofocus onclick={download}>Download</button>
@@ -78,15 +79,6 @@
       <h2 id="upd-t" class="plain">Updating Wind</h2>
       <p class="sub">Setup is installing {update.version}. Wind starts again when it is done.</p>
       <div class="bar busy" role="progressbar" aria-label="Updating"><i></i></div>
-    {:else if update.phase === 'updated'}
-      <h2 id="upd-t" class="plain">Updated to {update.version || from}</h2>
-      {#if update.headline}<p class="sub">{update.headline}</p>{/if}
-      {#if update.notes.length}
-        <ul class="notes">
-          {#each update.notes as n, i (i)}<li>{@render kindIcon(n.kind)}<span>{n.text}</span></li>{/each}
-        </ul>
-      {/if}
-      <div class="btns"><button type="button" class="chip primary" data-autofocus onclick={hide}>OK</button></div>
     {:else if update.phase === 'checking'}
       <h2 id="upd-t" class="plain">Checking for updates</h2>
       <div class="bar busy" role="progressbar" aria-label="Checking"><i></i></div>

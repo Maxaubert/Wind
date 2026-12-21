@@ -180,7 +180,7 @@ GitHub's `releases/latest`, a pure parser with tests in `tests/test_update_check
 - Check for updates on the About page posts `checkUpdate`; a worker answers `updateInfo` with status
   `available` (version, sizeMb, notes), `none`, `error` or `test`.
 
-The page (`ui/src/update/`) shows a teal pill at the bottom of the sidebar and the What's new panel.
+The page (`ui-shared/src/update/`, shared with Wind for Mac, which hands it its bridge with `useBridge`) shows a teal pill at the bottom of the sidebar and the What's new panel.
 
 Installing an update (#655, 0.35.0). `updateInfo` carries `canInstall` when the release's own installer
 (`Wind-Setup-x64-<tag without v>.exe`) has a size, a SHA-256 `digest` and exactly the expected download link
@@ -196,9 +196,9 @@ Installing an update (#655, 0.35.0). `updateInfo` carries `canInstall` when the 
   prompt said No; pending and session.keep are removed again), `mismatch` or `failed`.
 - Setup in update mode shows only its copy screen, keeps the autostart choice, and starts Wind at the end
   (or, when it stops, the Wind that is there). The next WindTray reads and removes `update.pending`
-  (`wind::PendingOutcome`): the same version as its own starts `WindConfig --updated` (the panel shows
-  Updated with this version's notes, from `checkUpdate {after:"updated"}`), another starts
-  `--update-failed <version>`. `openUpdate` in the session is then `updated` or `failed:<version>`.
+  (`wind::PendingOutcome`). The same version as its own: nothing is shown, Wind just runs the new
+  version (owner, 2026-12-21). Another version: it starts `WindConfig --update-failed <version>`, and
+  `openUpdate` in the session is `failed:<version>` (the panel says it did not install, with Try again).
 - Without `canInstall`, Download sends `openRelease`, and the host opens the release page built from the
   version number only.
 

@@ -7,6 +7,10 @@ version. See `docs/architecture/11-build-test-release.md`.
 
 - New: Wind updates itself. Download fetches the new version in Settings and checks it, then Restart to update installs it and starts Wind again. Windows asks for permission once.
 
+## 0.34.1
+
+- Fixed: the update panel now shares its code with Wind for Mac. Nothing changes on screen.
+
 ## 0.34.0
 
 - New: Actions. Give a program its own settings, used while it is in front or while it runs. It replaces profiles.

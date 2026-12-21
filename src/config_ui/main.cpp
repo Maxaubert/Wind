@@ -64,9 +64,9 @@ static const UINT WM_APP_FOCUS_PAGE = WM_APP + 0x33;
 // SHOW_UPDATE: a second launch with --update (from the tray's startup check) asks this window to show it.
 static const UINT WM_APP_UPDATE_DONE = WM_APP + 0x34;
 static const UINT WM_APP_SHOW_UPDATE = WM_APP + 0x35;
-// How Settings was asked to open the update panel: "" (not), "check" (--update, the startup check),
-// "updated" (--updated) or "failed:<version>" (--update-failed <version>), both after a restart to
-// update (WindTray reads update.pending). Used once, by the first page load.
+// How Settings was asked to open the update panel: "" (not), "check" (--update, the startup check) or
+// "failed:<version>" (--update-failed <version>, after a restart to update that did not install; WindTray
+// reads update.pending). Used once, by the first page load.
 static std::string g_openUpdate;
 static bool g_exporting = false;                       // a diagnostics export is running (UI thread only)
 static void CreateWebView(HWND hwnd);
@@ -206,21 +206,16 @@ static void PostToPage(const std::string& msg) {
     if (!g_hwnd || !PostMessageW(g_hwnd, WM_APP_UPDATE_DONE, 0, reinterpret_cast<LPARAM>(out))) delete out;
 }
 // Check for updates: GitHub's newest release against this build, off the UI thread. updateTest=1 in the
-// ini answers "test", and the page then shows a pretend update. After a restart to update (`param` set)
-// the answer is "updated", with the notes when the newest release is this build.
-static DWORD WINAPI UpdateCheckThread(LPVOID param) {
-    const bool afterUpdate = param != nullptr;
+// ini answers "test", and the page then shows a pretend update.
+static DWORD WINAPI UpdateCheckThread(LPVOID) {
     std::string ini, msg;
-    if (!afterUpdate && wind::ReadLiveIni(IniPath(), ini) && wind::ReadIniValues(ini)["updateTest"] == "1") {
+    if (wind::ReadLiveIni(IniPath(), ini) && wind::ReadIniValues(ini)["updateTest"] == "1") {
         msg = wind::UpdateInfoJson("test", WIND_VERSION_STR);
     } else {
         std::string json;
         const bool got = wind::FetchLatestRelease(json);
         const wind::ReleaseInfo r = got ? wind::ParseLatestRelease(json) : wind::ReleaseInfo{};
-        if (afterUpdate) {
-            msg = r.version == WIND_VERSION_STR ? wind::UpdateInfoJson("updated", WIND_VERSION_STR, &r)
-                                                : wind::UpdateInfoJson("updated", WIND_VERSION_STR);
-        } else if (!got) {
+        if (!got) {
             msg = wind::UpdateInfoJson("error", WIND_VERSION_STR);
         } else {
             msg = wind::IsNewerVersion(r.version, WIND_VERSION_STR)
@@ -493,9 +488,7 @@ static void HandleWebMessage(ICoreWebView2* wv, const std::wstring& jsonW) {
         const std::string url = wind::ReleasePageUrl(JsonField(j, "version"));
         if (!url.empty()) ShellExecuteW(nullptr, L"open", Widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (type == "checkUpdate") {
-        // after:"updated": the first page after a restart to update asks for this build's notes.
-        LPVOID after = JsonField(j, "after") == "updated" ? reinterpret_cast<LPVOID>(1) : nullptr;
-        if (HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, after, 0, nullptr)) CloseHandle(t);
+        if (HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, nullptr, 0, nullptr)) CloseHandle(t);
     } else if (type == "downloadUpdate") {
         if (!g_dlBusy.exchange(true)) {
             g_dlCancel = false;
@@ -851,10 +844,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int) {
     wind::SweepStaleIniTmp(IniPath());   // temp files a killed Settings (installer taskkill) left behind
 
     bool onboard = lpCmdLine && wcsstr(lpCmdLine, L"--onboard") != nullptr;
-    // --updated and --update-failed <version> come from WindTray after a restart to update; --update
-    // from its startup check. Test the longer ones first: "--update" is a prefix of both.
-    if (lpCmdLine && wcsstr(lpCmdLine, L"--updated")) g_openUpdate = "updated";
-    else if (const wchar_t* f = lpCmdLine ? wcsstr(lpCmdLine, L"--update-failed") : nullptr) {
+    // --update-failed <version> comes from WindTray after a restart to update that did not install;
+    // --update from its startup check. Test the longer one first: "--update" is its prefix.
+    if (const wchar_t* f = lpCmdLine ? wcsstr(lpCmdLine, L"--update-failed") : nullptr) {
         std::string v = Narrow(f + wcslen(L"--update-failed"));
         v.erase(0, v.find_first_not_of(' '));
         v = v.substr(0, v.find(' '));

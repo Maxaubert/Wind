@@ -1,19 +1,25 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
-// The updater's state, shared by the sidebar button and the panel (#650, #655). The host asks GitHub for
+// The updater's state, shared by the sidebar button and the panel (#650, #655), in both settings apps
+// (Windows ui/, Mac mac/ui/). The host asks GitHub for
 // the newest release (src/platform/update_check.*) and answers updateInfo. When Wind may install it itself
 // (canInstall), Download fetches the installer in the panel (downloadUpdate -> updateProgress ->
 // updateReady), and Restart to update runs it (installUpdate -> updateInstall): the admin prompt, then
 // Setup closes Wind, installs and starts it again. Nothing restarts until the user asks. After that
-// restart WindTray opens Settings with --updated or --update-failed (openUpdate in the session).
+// restart Wind just runs the new version; only when it did not install does WindTray open Settings with
+// --update-failed (openUpdate 'failed:<version>' in the session).
 // Without canInstall, Download opens the release page.
 //
 // The test switch (updateTest=1 in the ini, update.test) plays the same steps with a pretend release:
 // nothing is downloaded, and Restart to update only restarts Wind.
 //
 // phase: 'none' | 'checking' | 'uptodate' | 'error' | 'available' | 'downloading' | 'ready' | 'starting'
-//        | 'installing' | 'failed' | 'updated' | 'installfailed'
-import { windowControl, post, onMessage } from '../bridge.js';
+//        | 'installing' | 'failed' | 'installfailed'
+// Each app hands over its bridge once with useBridge({ post, onMessage, windowControl }) before it checks.
+// Only the Windows host answers canInstall; the Mac's Download always opens the release page.
+const noop = () => {};
+let bridge = { post: noop, onMessage: () => noop, windowControl: noop };
+export function useBridge(b) { bridge = { ...bridge, ...b }; }
 
 export const update = $state({
   phase: 'none', open: false, test: false, canInstall: false, version: '', sizeMb: 0, headline: '', notes: [],
@@ -47,27 +53,16 @@ export function check(open = true) {
   wantOpen = open;
   update.phase = 'checking';
   if (open) update.open = true;
-  post({ type: 'checkUpdate' });
+  bridge.post({ type: 'checkUpdate' });
 }
-// Settings opened after a restart to update. ok: Setup put this version in place; otherwise `version`
-// is the one that did not install.
-export function afterUpdate(ok, version = '') {
-  if (ok) {
-    Object.assign(update, { phase: 'updated', open: true, version: '', notes: [], headline: '' });
-    post({ type: 'checkUpdate', after: 'updated' });   // this version's notes, when GitHub has them
-  } else Object.assign(update, { phase: 'installfailed', open: true, version, notes: [] });
+// Settings opened after a restart to update that did not install `version`.
+export function installFailed(version = '') {
+  Object.assign(update, { phase: 'installfailed', open: true, version, notes: [] });
 }
 
-// The host's answer. status: available | none | error | test | updated. Only the answer to a check
-// still in progress counts (or the notes for the Updated panel): after Cancel, or once a second answer
-// already came in, a late one is dropped.
+// The host's answer. status: available | none | error | test. Only the answer to a check still in
+// progress counts: after Cancel, or once a second answer already came in, a late one is dropped.
 export function answer(m) {
-  if (m.status === 'updated') {
-    if (update.phase !== 'updated') return;
-    const notes = notesOf(m);
-    Object.assign(update, { version: m.current, notes, headline: notes.find((n) => n.kind === 'new')?.text || '' });
-    return;
-  }
   if (update.phase !== 'checking') return;
   update.test = m.status === 'test';
   if (m.status === 'test') Object.assign(update, PRETEND, { phase: 'available' });
@@ -109,7 +104,7 @@ let listening = false;
 export function listen() {
   if (listening) return () => {};
   listening = true;
-  const off = onMessage((m) => {
+  const off = bridge.onMessage((m) => {
     if (!m) return;
     if (m.type === 'updateInfo') answer(m);
     else if (m.type === 'showUpdate') check(true);
@@ -125,41 +120,41 @@ export const show = () => { update.open = true; };
 // with nothing to come back to clears it.
 export const hide = () => {
   update.open = false; wantOpen = false;
-  if (['uptodate', 'error', 'checking', 'updated'].includes(update.phase)) update.phase = 'none';
+  if (['uptodate', 'error', 'checking'].includes(update.phase)) update.phase = 'none';
 };
 
 // Download: in the panel when Wind may install it itself, else the release page (the host builds the
 // link from the version, and the panel closes; the sidebar button stays).
 export function download() {
   if (!update.canInstall) {
-    post({ type: 'openRelease', version: update.version });
+    bridge.post({ type: 'openRelease', version: update.version });
     update.open = false;
     return;
   }
   Object.assign(update, { phase: 'downloading', open: true, p: 0, got: 0, total: 0, reason: '', note: '' });
   if (update.test) return pretendDownload();
-  post({ type: 'downloadUpdate' });
+  bridge.post({ type: 'downloadUpdate' });
 }
 // Try again after a failed install: check again, so the newest installer is fetched.
 export function retry() {
-  if (update.phase === 'installfailed') { wantOpen = true; update.phase = 'checking'; post({ type: 'checkUpdate' }); return; }
+  if (update.phase === 'installfailed') { wantOpen = true; update.phase = 'checking'; bridge.post({ type: 'checkUpdate' }); return; }
   download();
 }
 export function cancelDownload() {
   if (update.phase !== 'downloading') return;
   if (update.test) { clearInterval(timer); Object.assign(update, { phase: 'available', p: 0, got: 0 }); return; }
-  post({ type: 'cancelDownload' });
+  bridge.post({ type: 'cancelDownload' });
 }
 // Restart to update: the host runs the installer (one admin prompt). The test switch only restarts Wind.
 export function install() {
   if (update.phase !== 'ready') return;
   if (update.test) {
-    windowControl('restartWind');
+    bridge.windowControl('restartWind');
     Object.assign(update, { phase: 'none', open: false, p: 0 });
     return;
   }
   Object.assign(update, { phase: 'starting', note: '' });
-  post({ type: 'installUpdate' });
+  bridge.post({ type: 'installUpdate' });
 }
 
 // The test switch's download: about three seconds, in the same steps as the real one.

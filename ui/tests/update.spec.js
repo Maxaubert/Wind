@@ -5,7 +5,7 @@
 // panel (downloadUpdate -> updateProgress -> updateReady), then Restart to update asks the host to run
 // Setup (installUpdate -> updateInstall). Nothing restarts by itself. Without canInstall, Download opens
 // the release page. The test switch (status 'test') plays the steps without the host. After a restart
-// to update, Settings opens on Updated or on "did not install" (openUpdate in the session).
+// to update that did not install, Settings says so (openUpdate 'failed:<version>' in the session).
 import { test, expect } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
@@ -21,11 +21,8 @@ test.beforeEach(async ({ page }) => {
         window.__msgs.push(msg);
         if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live } });
         else if (msg.type === 'setConfig') window.__live[msg.key] = msg.value;
-        else if (msg.type === 'checkUpdate') {
-          const a = msg.after === 'updated' ? { status: 'updated', current: '0.35.0', notes: [{ kind: 'new', text: 'Wind updates itself.' }] }
-                                            : { current: '0.34.0', ...(window.__upd || { status: 'test' }) };
-          setTimeout(() => send({ type: 'updateInfo', ...a }), 30);
-        } else if (msg.type === 'downloadUpdate' && !window.__holdDownload) {
+        else if (msg.type === 'checkUpdate') setTimeout(() => send({ type: 'updateInfo', current: '0.34.0', ...(window.__upd || { status: 'test' }) }), 30);
+        else if (msg.type === 'downloadUpdate' && !window.__holdDownload) {
           const total = 14 * MB;
           [0.25, 0.5, 1].forEach((f, i) => setTimeout(() => send({ type: 'updateProgress', got: Math.round(f * total), total }), 30 * (i + 1)));
           setTimeout(() => send(window.__dlFail ? { type: 'updateFailed', reason: window.__dlFail } : { type: 'updateReady', version: '0.36.1' }), 150);
@@ -206,17 +203,6 @@ test('opened by the startup check: the panel shows at once', async ({ page }) =>
 test('opened by an older host (openUpdate true): the panel shows at once', async ({ page }) => {
   await go(page, { values: { maxLevel: '12' }, openUpdate: true });
   await expect(page.getByRole('dialog', { name: 'Wind 0.35.0' })).toBeVisible();
-});
-
-test('opened by a restart to update that worked: Updated, with this version\'s notes', async ({ page }) => {
-  await go(page, { values: { maxLevel: '12' }, openUpdate: 'updated' });
-  const dlg = page.getByRole('dialog', { name: 'Updated to 0.35.0' });
-  await expect(dlg).toBeVisible();
-  await expect(dlg.locator('.notes li')).toHaveText(['Wind updates itself.']);
-  expect(await page.evaluate(() => window.__msgs.filter((m) => m.type === 'checkUpdate'))).toEqual([{ type: 'checkUpdate', after: 'updated' }]);
-  await dlg.getByRole('button', { name: 'OK' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(pill(page)).toHaveCount(0);
 });
 
 test('opened by a restart to update that did not install: it says so, Try again checks again', async ({ page }) => {

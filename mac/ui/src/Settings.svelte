@@ -11,7 +11,7 @@
   import '$shared/design/themes.css';
   import { groups, missingPermissions } from './settings-schema.js';
   import { getSession, setConfig, openIni, exportDiagnostics, windowControl, onMessage,
-           getMacStatus, onMacStatus, macAction, titleBand } from './bridge.js';
+           getMacStatus, onMacStatus, macAction, titleBand, post } from './bridge.js';
   import { fill } from './session.js';
   import { themes, normalizePalette } from '$shared/design/themes.js';
   import { capturing } from '$shared/lib/capture.js';
@@ -26,6 +26,10 @@
   import ItemListsPage from '$shared/tray/ItemListsPage.svelte';
   import * as menuModel from './menubar/menuModel.js';
   import { search } from '$shared/search/search.js';
+  import UpdateButton from '$shared/update/UpdateButton.svelte';
+  import UpdatePanel from '$shared/update/UpdatePanel.svelte';
+  import { update, check as checkUpdate, listen as listenUpdate, useBridge } from '$shared/update/update.svelte.js';
+  useBridge({ post, onMessage, windowControl });
 
   // Replaced at build time with ../VERSION (vite.config.js); empty in tests.
   const VERSION = typeof __WIND_VERSION__ === 'string' ? __WIND_VERSION__ : '';
@@ -90,10 +94,14 @@
       onMessage((m) => { if (m && m.type === 'configWriteFailed') { writeError = m.key || 'a setting'; refresh(); } }),
       onMessage((m) => { if (m && m.type === 'config' && m.push && loaded) apply(m); }),
       onMacStatus((m) => { mac = m; }),
+      listenUpdate(),
     ];
     (async () => {
-      apply(await getSession());
+      const s = await getSession();
+      apply(s);
       loaded = true;
+      // Opened by the startup update check (AppDelegate.startupUpdateCheck): show the update panel at once.
+      if (s.openUpdate) checkUpdate(true);
       getMacStatus().then((m) => { mac = m; });
       // Start on the page: focus the page region, named after its heading, unless the user already put focus somewhere.
       await tick();
@@ -144,6 +152,7 @@
     if (a === 'openIni') openIni();
     else if (a === 'exportDiagnostics') { exportDiagnostics(); announce('Exporting diagnostics to the Desktop'); }
     else if (a === 'quitWind') windowControl('quitWind');
+    else if (a === 'checkUpdate') checkUpdate();
     else macAction(a);   // showLog, rerunSetup
   }
   function onMacAction(a, v = '') {
@@ -173,7 +182,9 @@
 <div class="wnd app" class:pending={!loaded} data-palette={palette}>
   <div class="body">
     <Sidebar groups={top} {bottom} active={searching ? '' : activeId} version={VERSION} {query} {onSearch} searchHint="⌘F" trafficLights
-             onSelect={(id) => { clearSearch(); select(id); }} />
+             onSelect={(id) => { clearSearch(); select(id); }}>
+      {#snippet footer()}<UpdateButton />{/snippet}
+    </Sidebar>
     <main class="main" data-page={searching ? 'search' : group.id} bind:this={main} onscroll={reportBand} tabindex="-1" aria-label={searching ? 'Search results' : group.label}>
       {#key searching ? '?search' : activeId}
       <div class="page" class:fade={navigated}>
@@ -205,6 +216,8 @@
     <ScrollChip target={main} />
   </div>
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
+
+  {#if update.open}<UpdatePanel version={VERSION || '0.9.3'} hint={'Download opens the release page. Get Wind-mac-' + update.version + '.zip there, unzip it and move Wind.app to Applications.'} />{/if}
 
   {#if writeError}
     <Prompt id="wr" title="Couldn't save the setting"
@@ -238,7 +251,11 @@
   .main[data-page='menubar'] :global(.banner + .card) { margin-top: 20px; }   /* as Windows' Tray menu: a caption-less first card sits 20px under the band */
   /* About: its one card sits centred in the space under the banner, not right up against it (owner 2026-11-03). */
   .main[data-page='about'] .page { min-height: calc(100% - 48px); display: flex; flex-direction: column; }
-  .main[data-page='about'] .page > :global(.card) { margin-block: auto; }
+  /* The About card and the Updates card under it, centred together as one group (as Windows). */
+  .main[data-page='about'] .page > :global(.card) { margin-block: 0; }
+  .main[data-page='about'] .page > :global(.card:nth-child(1 of .card)) { margin-top: auto; }
+  .main[data-page='about'] .page > :global(.card:nth-last-child(1 of .card)) { margin-bottom: auto; }
+  .main[data-page='about'] .page > :global(.card + .card) { margin-top: 14px; }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
              clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 </style>

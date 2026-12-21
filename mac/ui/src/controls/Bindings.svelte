@@ -6,13 +6,14 @@
   // a small x on hover removes it, + adds one up to `row.max`. A bind is any modifiers plus one key or
   // mouse button (Binds.swift); the rules in lib/keybindRules.js (the mirror of bindProblem) refuse
   // the ones that would break typing or app shortcuts, and a refused press stays armed and says why.
+  // A combo another action already uses is refused too (findBindClash): the tap fires only one of them.
   //
   // row.wheelMods: the "zoom with the scroll wheel" row. Its value is modifiers only ("ctrl",
   // "ctrl+opt", '' = off): hold them and let go, or scroll while holding them.
   //
   // Captures write through live(patch) at once. While a box records, Wind's own hotkeys are paused
   // (captureBinds), so the old bind reaches the page and stays in the config until the new one lands.
-  import { refusalText, parseBind } from '../lib/keybindRules.js';
+  import { refusalText, parseBind, findBindClash, clashText } from '../lib/keybindRules.js';
   import { unitsOf, removePatch, placePatch, maxOf, eventMods, keyEventBind, mouseEventBind,
            formatBind, bindLabel, bindSpoken, bindVerdict } from '../lib/bindings.js';
   import { modsGlyphs, modsSpoken } from '../lib/bindNames.js';
@@ -80,6 +81,8 @@
   function tryBind(b) {
     const v = bindVerdict(b);
     if (v !== 'ok') { refuse(v, bindLabel(b)); return false; }
+    const clash = findBindClash(values, row.key, b);
+    if (clash) { refusal = clashText(bindLabel(b), clash); liveMsg = refusal; return false; }
     commit(formatBind(b), bindSpoken(b));
     return true;
   }

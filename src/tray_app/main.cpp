@@ -111,20 +111,18 @@ static DWORD ParseWindPid(const wchar_t* cmd) {
 // restart. updateTest=1 in the ini pretends there is an update, for testing the window.
 //
 // After a restart to update (#655) Settings asked Setup for a version and wrote it to update.pending.
-// This is the first Wind start after Setup: open Settings on how it went, instead of the check.
+// This is the first Wind start after Setup. When it worked, Wind simply runs the new version (owner,
+// 2026-12-21: no "Updated" notice); when it did not, Settings opens and says so.
 static DWORD WINAPI UpdateCheckThread(LPVOID) {
     const std::string pending = wind::TakePendingUpdate();
     const std::string outcome = wind::PendingOutcome(pending, WIND_VERSION_STR);
     if (!outcome.empty()) {
-        Sleep(1500);   // let Wind come up first
         wind::Log(wind::LogLevel::Info, "tray", "update to %s: %s", pending.c_str(), outcome.c_str());
-        std::wstring args = L"--updated";
-        if (outcome == "updated") wind::ClearDownloadedInstallers();   // a failed one stays for Try again
-        else {
-            int v[3];
-            wind::ParseVersion(pending, v);
-            args = L"--update-failed " + std::to_wstring(v[0]) + L"." + std::to_wstring(v[1]) + L"." + std::to_wstring(v[2]);
-        }
+        if (outcome == "updated") { wind::ClearDownloadedInstallers(); return 0; }   // a failed one stays for Try again
+        Sleep(1500);   // let Wind come up first
+        int v[3];
+        wind::ParseVersion(pending, v);
+        const std::wstring args = L"--update-failed " + std::to_wstring(v[0]) + L"." + std::to_wstring(v[1]) + L"." + std::to_wstring(v[2]);
         ShellExecuteW(nullptr, L"open", (wind::ExeDir() + L"\\WindConfig.exe").c_str(), args.c_str(), wind::ExeDir().c_str(), SW_SHOW);
         return 0;
     }

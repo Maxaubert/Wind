@@ -7,7 +7,7 @@
   import './design/tokens.css';
   import '$shared/design/themes.css';
   import { groups } from './settings-schema.js';
-  import { getSession, setConfig, openIni, exportDiagnostics, openRepo, windowControl, onMessage } from './bridge.js';
+  import { getSession, setConfig, openIni, exportDiagnostics, openRepo, windowControl, onMessage, post } from './bridge.js';
   import { fill } from './session.js';
   import { parseActions, writeActions } from './actions/actionsModel.js';
   import { themes, normalizePalette } from '$shared/design/themes.js';
@@ -15,9 +15,10 @@
   import { capturing } from '$shared/lib/capture.js';
   import TitleBar from './shell/TitleBar.svelte';
   import Sidebar from '$shared/shell/Sidebar.svelte';
-  import UpdateButton from './update/UpdateButton.svelte';
-  import UpdatePanel from './update/UpdatePanel.svelte';
-  import { update, check as checkUpdate, listen as listenUpdate, afterUpdate } from './update/update.svelte.js';
+  import UpdateButton from '$shared/update/UpdateButton.svelte';
+  import UpdatePanel from '$shared/update/UpdatePanel.svelte';
+  import { update, check as checkUpdate, listen as listenUpdate, useBridge, installFailed } from '$shared/update/update.svelte.js';
+  useBridge({ post, onMessage, windowControl });
   import ScrollChip from '$shared/shell/ScrollChip.svelte';
   import Banner from '$shared/shell/Banner.svelte';
   import Card from '$shared/shell/Card.svelte';
@@ -75,11 +76,10 @@
       if (i !== openRule) openRule = i;
     }
     // Opened by WindTray: its startup check (--update) shows the update panel at once; after a restart
-    // to update (--updated, --update-failed <version>) the panel says how it went.
+    // to update that did not install (--update-failed <version>) the panel says so.
     if (s.openUpdate && !loaded) {
       const o = String(s.openUpdate);
-      if (o === 'updated') afterUpdate(true);
-      else if (o.startsWith('failed:')) afterUpdate(false, o.slice(7));
+      if (o.startsWith('failed:')) installFailed(o.slice(7));
       else checkUpdate(true);
     }
     // The host reports the engine Wind really runs; the ini only says what it will run next start.
@@ -295,7 +295,7 @@
             buttons={[{ label: 'Cancel', onClick: cancelHighRes },
                       { label: 'Use Smooth', kind: 'primary', onClick: acceptHighRes }]} />
   {/if}
-  {#if update.open}<UpdatePanel version={VERSION || '0.34.0'} />{/if}
+  {#if update.open}<UpdatePanel version={VERSION || '0.34.0'} hint="Download opens the release page. Run Wind-Setup-x64.exe from there." />{/if}
   {#if adding}<AddProgram onPick={addProgram} onClose={() => (adding = false)} />{/if}
 
   {#if restartError}

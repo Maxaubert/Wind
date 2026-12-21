@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { checkBindText, parseBind, formatBind, droppedBinds } from '../src/lib/keybindRules.js';
+import { checkBindText, parseBind, formatBind, droppedBinds, bindPairVerdict, findBindClash } from '../src/lib/keybindRules.js';
 import { bindLabel, bindSpoken, CODE_TO_KEY, KEY_NAMES } from '../src/lib/bindNames.js';
 import { panState, panPatch, placePatch, removePatch, unitsOf } from '../src/lib/bindings.js';
 
@@ -14,16 +14,26 @@ import { panState, panPatch, placePatch, removePatch, unitsOf } from '../src/lib
 test('UI keybind rules match the shared Mac case list', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const lines = readFileSync(join(here, '..', '..', 'Tests', 'fixtures', 'mac_keybind_cases.txt'), 'utf8').split(/\r?\n/);
-  let n = 0;
+  let n = 0, pairs = 0;
   for (const raw of lines) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('pair ')) {
+      const f = line.split(/\s+/);
+      assert.equal(f.length, 6, line);
+      const ba = parseBind(f[2]), bb = parseBind(f[4]);
+      assert.ok(ba && bb, line);
+      assert.equal(bindPairVerdict(f[1], ba, f[3], bb), f[5], line);
+      pairs++;
+      continue;
+    }
     const sp = line.lastIndexOf(' ');
     const bind = line.slice(0, sp).trim(), want = line.slice(sp + 1);
     assert.equal(checkBindText(bind), want, line);
     n++;
   }
   assert.ok(n > 100, `only ${n} cases read`);
+  assert.ok(pairs >= 15, `only ${pairs} pair cases read`);
 });
 
 test('formatBind writes the canonical text', () => {
@@ -69,4 +79,21 @@ test('pan state and patch', () => {
 test('droppedBinds finds the binds Wind ignores', () => {
   const d = droppedBinds({ zoomIn: 'mouse4,opt+a', inspect: 'ctrl+opt+i', quit: 'a', wheelZoomMods: 'ctrl+a' });
   assert.deepEqual(d.map((x) => [x.key, x.patch]), [['zoomIn', { zoomIn: 'mouse4' }], ['wheelZoomMods', { wheelZoomMods: '' }]]);
+});
+
+test('findBindClash names the action already on a combo', () => {
+  const cfg = { zoomIn: 'mouse4,ctrl+opt+equal', inspect: 'ctrl+opt+i', panLeft: 'ctrl+opt+left' };
+  assert.equal(findBindClash(cfg, 'zoomOut', parseBind('opt+ctrl+equal')), 'Zoom in');
+  assert.equal(findBindClash(cfg, 'hideCursor', parseBind('ctrl+opt+left')), 'Pan left');
+  // The toggles may share a combo (Windows #632): no clash among them, a clash with anything else.
+  assert.equal(findBindClash({ ...cfg, inspect: 'ctrl+opt+i', hideCursor: 'ctrl+opt+i' }, 'anchor', parseBind('ctrl+opt+i')), null);
+  assert.equal(findBindClash(cfg, 'anchor', parseBind('mouse4')), 'Zoom in');
+  assert.equal(findBindClash(cfg, 'zoomIn', parseBind('mouse4')), null);          // its own row
+  assert.equal(findBindClash(cfg, 'zoomOut', parseBind('shift+mouse4')), null);   // exact modifiers only
+  assert.equal(findBindClash(cfg, 'inspect', parseBind('cmd+escape')), 'Quit Wind');   // the default quit
+  assert.equal(findBindClash({ ...cfg, quit: '' }, 'inspect', parseBind('cmd+escape')), null);
+  // A switched-off list counts as unbound (Config.swift isOn): its combo is free.
+  assert.equal(findBindClash({ ...cfg, panKeysOn: '0' }, 'hideCursor', parseBind('ctrl+opt+left')), null);
+  assert.equal(findBindClash({ ...cfg, inspectOn: '0' }, 'zoomIn', parseBind('ctrl+opt+i')), null);
+  assert.equal(findBindClash({ ...cfg, inspectOn: '1' }, 'zoomIn', parseBind('ctrl+opt+i')), 'Inspect mode');
 });
