@@ -21,8 +21,8 @@ TEST_CASE("update: versions compare by number, not by text") {
 TEST_CASE("update: the latest release answer gives version, what's new and installer size") {
     const std::string json =
         "{\"url\":\"x\",\"tag_name\":\"v0.35.0\",\"name\":\"Wind 0.35.0\",\"assets\":["
-        "{\"name\":\"Wind-Setup-x64-0.35.0.exe\",\"size\":111},"
-        "{\"name\":\"Wind-Setup-x64.exe\",\"label\":null,\"size\":14680064,\"download_count\":3}],"
+        "{\"name\":\"Wind-Setup-x64.exe\",\"size\":111},"   // the stable name: only used when the versioned one is missing
+        "{\"name\":\"Wind-Setup-x64-0.35.0.exe\",\"label\":null,\"size\":14680064,\"download_count\":3}],"
         "\"body\":\"Fullscreen magnifier.\\r\\n\\r\\n## What's new\\r\\n\\r\\n- New: Actions \\u2013 settings per program.\\n"
         "- Faster: settings opens quicker.\\n  - a sub point\\n- Fixed: the cursor stays on top.\\n- Plain line\\n\\n## Install\\n- not a note\"}";
     const ReleaseInfo r = ParseLatestRelease(json);
@@ -80,4 +80,66 @@ TEST_CASE("update: the release page link is built only from a version number") {
     CHECK(ReleasePageUrl("v1.2.3") == "https://github.com/Maxaubert/Wind/releases/tag/v1.2.3");
     CHECK(ReleasePageUrl("https://evil.example/").empty());
     CHECK(ReleasePageUrl("0.35.0/../../x").empty());
+}
+
+namespace {
+const char* kDigest = "sha256:4FC66DCD9C4391FB6B6693B76D834AACF019247E6D12020C13B47AECD3DF1D0F";
+std::string ReleaseJson(const std::string& tag, const std::string& assetName, const std::string& url, const std::string& digest) {
+    return "{\"tag_name\":\"" + tag + "\",\"assets\":[{\"name\":\"provenance.txt\",\"size\":9,\"digest\":\"sha256:00\"},"
+           "{\"url\":\"https://api.github.com/x\",\"name\":\"" + assetName + "\",\"uploader\":{\"url\":\"https://evil.example/\"},"
+           "\"size\":14577695,\"digest\":\"" + digest + "\",\"browser_download_url\":\"" + url + "\"}]}";
+}
+}
+
+TEST_CASE("update: the release's own installer gives link, size and SHA-256") {
+    const std::string url = "https://github.com/Maxaubert/Wind/releases/download/v0.35.0/Wind-Setup-x64-0.35.0.exe";
+    const ReleaseInfo r = ParseLatestRelease(ReleaseJson("v0.35.0", "Wind-Setup-x64-0.35.0.exe", url, kDigest));
+    CHECK(r.tag == "v0.35.0");
+    CHECK(r.installerUrl == url);
+    CHECK(r.installerBytes == 14577695);
+    CHECK(r.installerSha256 == "4fc66dcd9c4391fb6b6693b76d834aacf019247e6d12020c13b47aecd3df1d0f");
+    CHECK(CanInstall(r, false));
+    CHECK(UpdateInfoJson("available", "0.34.0", &r, true).find("\"canInstall\":true") != std::string::npos);
+    CHECK(UpdateInfoJson("available", "0.34.0", &r, false).find("canInstall") == std::string::npos);
+}
+
+TEST_CASE("update: an installer that is not exactly ours is never installed") {
+    const std::string tag = "v0.35.0", name = "Wind-Setup-x64-0.35.0.exe";
+    const std::string ok = "https://github.com/Maxaubert/Wind/releases/download/v0.35.0/Wind-Setup-x64-0.35.0.exe";
+    CHECK(InstallerUrlOk(ok, tag, false));
+    CHECK_FALSE(InstallerUrlOk("http://github.com/Maxaubert/Wind/releases/download/v0.35.0/Wind-Setup-x64-0.35.0.exe", tag, false));
+    CHECK_FALSE(InstallerUrlOk("https://github.com/Someone/Wind/releases/download/v0.35.0/Wind-Setup-x64-0.35.0.exe", tag, false));
+    CHECK_FALSE(InstallerUrlOk("https://github.com.evil.example/Maxaubert/Wind/releases/download/v0.35.0/Wind-Setup-x64-0.35.0.exe", tag, false));
+    CHECK_FALSE(InstallerUrlOk(ok + "?x", tag, false));
+    CHECK_FALSE(InstallerUrlOk("https://github.com/Maxaubert/Wind/releases/download/v0.36.0/Wind-Setup-x64-0.36.0.exe", tag, false));
+    CHECK_FALSE(InstallerUrlOk(ok, "v0.35.0/../x", false));
+    // No digest, a short one, or another algorithm: Download opens the release page instead.
+    CHECK_FALSE(CanInstall(ParseLatestRelease(ReleaseJson(tag, name, ok, "")), false));
+    CHECK_FALSE(CanInstall(ParseLatestRelease(ReleaseJson(tag, name, ok, "sha256:abc")), false));
+    CHECK_FALSE(CanInstall(ParseLatestRelease(ReleaseJson(tag, name, ok, "sha512:4fc66dcd9c4391fb6b6693b76d834aacf019247e6d12020c13b47aecd3df1d0f")), false));
+    CHECK(ParseSha256Digest("sha256:4fc66dcd9c4391fb6b6693b76d834aacf019247e6d12020c13b47aecd3df1dzz").empty());
+    // The stable name alone gives the size, but no install.
+    const ReleaseInfo stable = ParseLatestRelease(ReleaseJson(tag, "Wind-Setup-x64.exe",
+        "https://github.com/Maxaubert/Wind/releases/download/v0.35.0/Wind-Setup-x64.exe", kDigest));
+    CHECK(stable.installerBytes == 14577695);
+    CHECK_FALSE(CanInstall(stable, false));
+}
+
+TEST_CASE("update: alpha releases install only where a dev build allows them") {
+    const std::string tag = "v0.35.0-alpha.1a2b3c4";
+    const std::string url = "https://github.com/Maxaubert/Wind/releases/download/v0.35.0-alpha.1a2b3c4/Wind-Setup-x64-0.35.0-alpha.1a2b3c4.exe";
+    const ReleaseInfo r = ParseLatestRelease(ReleaseJson(tag, "Wind-Setup-x64-0.35.0-alpha.1a2b3c4.exe", url, kDigest));
+    CHECK(r.version == "0.35.0");
+    CHECK_FALSE(CanInstall(r, false));
+    CHECK(CanInstall(r, true));
+    CHECK_FALSE(InstallerUrlOk(url, "v0.35.0-beta.1a2b3c4", true));
+    CHECK_FALSE(InstallerUrlOk(url, "v0.35.0-alpha.XYZ", true));
+}
+
+TEST_CASE("update: after a restart to update, the running version tells how it went") {
+    CHECK(PendingOutcome("0.35.0", "0.35.0") == "updated");
+    CHECK(PendingOutcome("0.35.0-alpha.1a2b3c4", "0.35.0") == "updated");
+    CHECK(PendingOutcome("0.35.0", "0.34.0") == "failed");
+    CHECK(PendingOutcome("", "0.34.0") == "");
+    CHECK(PendingOutcome("junk", "0.34.0") == "");
 }

@@ -30,6 +30,11 @@ Var SignFailed ; 1 when local signing failed: Wind has no UIAccess and will not 
 Var Accepted     ; the licence box: Continue does nothing until this is 1
 Var WindSession  ; this installer's Windows session: Wind is per session, so stop only that one
 Var LicenceDir   ; where "Read the full licence" put its copy, empty until then
+; 1 under /UPDATE: Wind's own "Restart to update" (#655). Only the copy screen shows, the autostart
+; choice stays as it is, and Wind starts again at the end (or after a failure, the Wind that is
+; there). Wind 0.35 and later start the NEXT version's Setup this way, so /UPDATE is a contract
+; that every later Setup keeps.
+Var Update
 
 ; ---- stop a running Wind -----------------------------------------------------
 ; An upgrade always runs over a live tray app holding its own exe open. Wind exposes an

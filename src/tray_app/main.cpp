@@ -14,6 +14,7 @@
 #include "ini_io.h"
 #include "tray_pin.h"
 #include "update_check.h"
+#include "update_install.h"
 #include "version.h"
 #include <shellapi.h>
 #include <cwchar>
@@ -108,7 +109,23 @@ static DWORD ParseWindPid(const wchar_t* cmd) {
 // is newer, open Settings on the update panel, because most users never open Settings by themselves.
 // At most once a day per version (update.last next to the ini), since the tray restarts with every Wind
 // restart. updateTest=1 in the ini pretends there is an update, for testing the window.
+//
+// After a restart to update (#655) Settings asked Setup for a version and wrote it to update.pending.
+// This is the first Wind start after Setup. When it worked, Wind simply runs the new version (owner,
+// 2026-12-21: no "Updated" notice); when it did not, Settings opens and says so.
 static DWORD WINAPI UpdateCheckThread(LPVOID) {
+    const std::string pending = wind::TakePendingUpdate();
+    const std::string outcome = wind::PendingOutcome(pending, WIND_VERSION_STR);
+    if (!outcome.empty()) {
+        wind::Log(wind::LogLevel::Info, "tray", "update to %s: %s", pending.c_str(), outcome.c_str());
+        if (outcome == "updated") { wind::ClearDownloadedInstallers(); return 0; }   // a failed one stays for Try again
+        Sleep(1500);   // let Wind come up first
+        int v[3];
+        wind::ParseVersion(pending, v);
+        const std::wstring args = L"--update-failed " + std::to_wstring(v[0]) + L"." + std::to_wstring(v[1]) + L"." + std::to_wstring(v[2]);
+        ShellExecuteW(nullptr, L"open", (wind::ExeDir() + L"\\WindConfig.exe").c_str(), args.c_str(), wind::ExeDir().c_str(), SW_SHOW);
+        return 0;
+    }
     Sleep(8000);   // let Wind and the desktop settle first
     std::string ini;
     const bool test = wind::ReadLiveIni(wind::ResolveIniPath(), ini) && wind::ReadIniValues(ini)["updateTest"] == "1";
