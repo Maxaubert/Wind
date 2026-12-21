@@ -3,6 +3,10 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version. See `docs/architecture/11-build-test-release.md`.
 
+## 0.34.2
+
+- Fixed: the update panel can now be driven by Wind for Mac's installer. Nothing changes on Windows.
+
 ## 0.34.1
 
 - Fixed: the update panel now shares its code with Wind for Mac. Nothing changes on screen.

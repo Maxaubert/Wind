@@ -3,6 +3,10 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version.
 
+## 0.11.0
+
+- New: Wind updates itself. Install in the update panel downloads the new version, checks that it is signed by its developer, swaps it in and restarts. Copies that are not Developer ID signed keep Download.
+
 ## 0.10.0
 
 - New: Anchor to centre. Its key keeps the zoomed view on the middle of the screen while the pointer moves freely,
