@@ -62,12 +62,15 @@ if [[ -z "$ID" ]]; then
   ID="$(grep 'WV7BY8CUM8' <<<"$ids" | head -1 || true)"
   [[ -n "$ID" ]] || ID="$(head -1 <<<"$ids")"
 fi
+# WindGuard first (nested code is signed before the bundle that seals it): the in-app updater refuses a
+# download whose WindGuard is not signed by the same team.
+sign() { codesign --force "$@" "$APP/Contents/MacOS/WindGuard" && codesign --force "$@" "$APP"; }
 if [[ "${WIND_SIGN:-}" == "adhoc" ]]; then
-  codesign --force --options runtime -s - "$APP"     # release builds (scripts/release.sh): no local identity
+  sign --options runtime -s -                        # release builds (scripts/release.sh) sign again themselves
 elif [[ -n "$ID" ]]; then
-  codesign --force --options runtime --timestamp -s "$ID" "$APP"
+  sign --options runtime --timestamp -s "$ID"
 else
-  codesign --force -s - "$APP"
+  sign -s -
 fi
 codesign -dv "$APP" 2>&1 | grep -E 'Authority|Signature' || true
 echo "built $APP ($VERSION)"

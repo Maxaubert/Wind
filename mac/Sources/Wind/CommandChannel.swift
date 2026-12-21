@@ -26,6 +26,8 @@ import WindCore
 //   settings js <base64>       run the decoded JS (an async function body) in the settings page;
 //                              the result goes to js.json (scripts/e2e_settings.py)
 //   drawshare hidden|shown     render's overlay left out of other apps' captures (shipped) or not
+//   updatefeed <url> <base>    the update check reads <url>, downloads may come from under <base>
+//   updateteam <team>|off      pretend the running app is signed by <team> (wrong-team refusal)
 //   state                      just write state.json  quit
 
 enum CommandChannel {
@@ -69,6 +71,9 @@ enum CommandChannel {
         case "settings": app.testSettings(Array(w.dropFirst()))   // settings [onboard|close] | settings js <base64>
         case "panel": app.testPanel(Array(w.dropFirst()))   // panel open|close | panel js <base64>
         case "menu": app.testMenu(w.count > 1 ? Double(w[1]) ?? 2 : 2)   // menu <secs>: Wind's own menu-bar menu, closed after secs
+        case "updatefeed":
+            if w.count > 2 { Updater.testFeed = w[1]; Updater.testBase = w[2] } else { Updater.testFeed = nil; Updater.testBase = nil }
+        case "updateteam": Updater.testTeam = w.count > 1 && w[1] != "off" ? w[1] : nil
         case "drawshare": DrawZoom.shared.setHiddenFromCapture(w.count < 2 || w[1] != "shown")
         case "login": app.perform(Selector(("toggleLogin")))
         case "fixzoom": app.perform(Selector(("turnOffSystemZoom")))

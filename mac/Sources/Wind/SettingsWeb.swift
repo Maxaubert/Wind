@@ -8,8 +8,9 @@ import WindCore
 // The page talks to this host through window.webkit.messageHandlers.wind (page -> host) and
 // window.__windReceive(json) (host -> page); the message set follows WindConfig.exe's
 // (Windows src/config_ui/main.cpp), minus profiles and sessions (the Mac applies every change at once),
-// plus Mac messages (getMacStatus, macAction, captureBinds). Every change is written to config.json
-// through the app's save path and applies live.
+// plus Mac messages (getMacStatus, macAction, captureBinds, and the in-app update: installUpdate,
+// cancelUpdate, restartUpdate, answered with updateProgress, updateInstalled, updateFailed). Every change is
+// written to config.json through the app's save path and applies live.
 
 final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSWindowDelegate {
     private var window: NSWindow?
@@ -167,8 +168,18 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
             default: break
             }
         case "openIni": NSWorkspace.shared.open(Paths.config)
-        case "checkUpdate": Updater.check { [weak self] msg in self?.send(msg) }
+        case "checkUpdate":
+            Updater.check { [weak self] msg in
+                self?.send(msg)
+                // Settings reopened during or after an install: the page learns where it stands.
+                if msg["status"] as? String == "available", let st = UpdateInstaller.shared.stateMessage { self?.send(st) }
+            }
         case "openRelease": Updater.openRelease(s("version"))
+        case "installUpdate":
+            UpdateInstaller.shared.send = { [weak self] msg in self?.send(msg) }
+            UpdateInstaller.shared.install(version: s("version"))
+        case "cancelUpdate": UpdateInstaller.shared.cancel()
+        case "restartUpdate": UpdateInstaller.shared.restart()
         case "exportDiagnostics": exportDiagnostics()
         case "getMacStatus": pushMacStatus()
         case "macAction":

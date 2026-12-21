@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installSignalHandlers()
         HIDGain.restoreSaved()
         Watchdog.spawn()
+        Updater.cleanUpAfterUpdate()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = AppDelegate.statusIcon()
         statusItem.button?.imagePosition = .imageLeading
@@ -505,6 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let p = Magnifier.pointer() ?? .zero
         let s: [String: Any] = [
             "started": started, "axTrusted": AXIsProcessTrusted(), "tap": mag.tapActive,
+            "version": Updater.current, "bundle": Bundle.main.bundleURL.path, "pid": Int(getpid()),
             "level": mag.level, "center": [mag.currentCenter.x, mag.currentCenter.y],
             "owner": "\(mag.viewOwner)", "locked": mag.isLocked, "inspect": mag.inspect,
             "anchored": mag.anchored, "anchorEff": mag.anchorEff,
