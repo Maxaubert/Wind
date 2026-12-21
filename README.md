@@ -30,7 +30,7 @@ It runs on Windows and on macOS; the Mac version has its own guide in [Wind for 
 - HDR aware: the zoomed view matches the desktop's brightness.
 - Follows the text caret as you type, and optionally the keyboard focus.
 - Inspect mode: freeze the pointer to keep a tooltip open and look around with a crosshair.
-- Named profiles for different setups.
+- Actions: give a program its own settings, used while it is running or in front.
 - Warmth and brightness filter for the whole screen.
 
 ## Install on Windows
@@ -42,10 +42,10 @@ and run it. It always points at the latest release.
 - Installs to `C:\Program Files\Wind`. Windows grants the UIAccess permission Wind uses only to apps
   in that kind of protected location.
 - Adds the WebView2 runtime if Settings needs it.
-- Settings, profiles and logs stay in `%LOCALAPPDATA%\Wind`, also after an uninstall unless you
+- Settings and logs stay in `%LOCALAPPDATA%\Wind`, also after an uninstall unless you
   choose otherwise.
-- Works with screen readers: setup switches to plain, standard pages when a screen reader (NVDA,
-  JAWS or Narrator) or high contrast is on. To ask for them yourself, run `Wind-Setup-x64.exe /ACCESSIBLE`.
+- Works with screen readers: setup switches to plain, standard pages when a screen reader or
+  high contrast is on. To ask for them yourself, run `Wind-Setup-x64.exe /ACCESSIBLE`.
 
 The installer is not signed, so SmartScreen warns on first run: choose **More info**, then **Run
 anyway**. Some browsers and work computers block the download. Setup signs Wind locally for your PC,
@@ -82,10 +82,10 @@ typing or Windows shortcuts and tells you why.
 
 ## Settings
 
-Open them from the tray icon > Settings. Changes apply immediately; Save keeps them in the current
-profile. Preferences > Show advanced settings shows the rest. Every setting is also a key in
+Open them from the tray icon > Settings. Changes apply and are saved immediately.
+Preferences > Show advanced settings shows the rest. Every setting is also a key in
 `%LOCALAPPDATA%\Wind\magnifier.ini`; see the
-[key reference](docs/architecture/08-config-profiles.md#key-reference).
+[key reference](docs/architecture/08-config.md#key-reference).
 
 ## Limits
 

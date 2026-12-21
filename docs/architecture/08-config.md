@@ -1,9 +1,9 @@
-# 08. Config and profiles
+# 08. Config and actions
 
 All configuration is one file, `magnifier.ini`. It is also the only settings channel between the
 processes: `WindConfig.exe` and `WindTray.exe` write it, `Wind.exe` watches and hot-reloads it.
-Profiles are full copies of the same file, one per profile. This chapter covers where the file
-lives, parsing, hot versus restart keys, profiles, and the key reference.
+This chapter covers where the file lives, parsing, hot versus restart keys, Actions (settings per
+program) and the key reference.
 
 ## The ini as IPC
 
@@ -14,7 +14,7 @@ resolve it through `wind::ResolveIniPath()`. The settings app can crash or resta
 the magnifier, and the processes run at different integrity levels (`Wind.exe` is UIAccess, the
 others are not).
 
-- Every writer uses `wind::WriteTextFileAtomic` (`src/config/profiles_io.h`): write a temp file, then
+- Every writer uses `wind::WriteTextFileAtomic` (`src/config/ini_io.h`): write a temp file, then
   `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`. The temp name embeds the process id, so two writers
   never clobber each other's temp file. The temp is written with `WriteFile`, every byte count is
   checked and the data is flushed before the rename: a full disk fails the write and leaves the old
@@ -45,7 +45,6 @@ flowchart LR
   SV[Settings app] -->|setConfig| HOST[WindConfig.exe]
   TRAY[WindTray.exe flyout] -->|atomic write| INI
   HOST -->|UpdateIniText + atomic write| INI[(magnifier.ini)]
-  HOST -->|Save: MakeProfileText| PROF[(profiles/Name.ini)]
   INI -->|dir watch, fingerprint, LoadConfig| CORE[Wind.exe]
 ```
 
@@ -74,7 +73,7 @@ as an initializer, so a missing or malformed key keeps the default; parsing neve
   becomes `transform`.
 - Unsafe binds read as unbound (`src/input/keybind_rules.h`, [06](06-input.md)).
 - `LoadConfig` is the I/O wrapper, excluded from the test build by `WIND_TESTS`.
-- Structure: per line `SplitIniLine` (key and value), `ApplyEmptyableKey` (the exe lists and
+- Structure: per line `SplitIniLine` (key and value), `ApplyEmptyableKey` (the exe lists, `actions` and
   `engine*`, which accept an empty value), then `ApplyValueKey` (a few explicit keys, then a
   `kValueRows` lookup; a bad value throws and keeps the default). After the loop `ClampConfig`
   (the ranged rows, the `renderScaling` migration, the `model` fallback) and `SanitizeBinds`.
@@ -88,10 +87,10 @@ as an initializer, so a missing or malformed key keeps the default; parsing neve
 
 The reload mechanics are in [02](02-tick-loop.md). A reload rebuilds `ZoomController`, so it
 collapses an active zoom; therefore `StripUiOnlyKeys` removes the eleven keys the core never reads
-(`kUiOnlyKeys` in `src/config/profiles.h`: `uiTheme`, `uiPalette`, `showAdvanced`, `onboarded`, `trayPinned`,
+(`kUiOnlyKeys` in `src/config/ini_keys.h`: `uiTheme`, `uiPalette`, `showAdvanced`, `onboarded`, `trayPinned`,
 `uiHighResNoticeOff` and the five tray layout keys `trayPerf`,
 `traySliders`, `traySliderOrder`, `trayToggles`, `trayToggleOrder`) and the reload is skipped when the stripped
-text is unchanged. `profile` stays in the fingerprint, so a profile switch reloads.
+text is unchanged.
 
 **Hot or restart follows from how a value is read.** A key read from `t.cfg` per tick or per
 zoom-in is hot. `model` is hot too: both engines are built at startup and it only decides the pick
@@ -105,93 +104,55 @@ wins when set, else `lowGpuPriority=1` means `gpuPriority=-1` (`EffectiveGpuPrio
 
 Keys of features that were removed (the old sprite cursor and its experiments, the hook write path,
 the write-rate and level gates, warm modes 2-4, the composite pulse pacing, the wobble cage) are
-simply ignored if an old ini or profile still carries them. `txWarmMode`
+simply ignored if an old ini still carries them. `txWarmMode`
 values above 1 read as 1.
 
-## Profiles
+## Actions: settings per program
 
-A profile is a named full snapshot of the settings, keybinds included, stored as
-`profiles\<Name>.ini` next to the resolved ini, with `profile=<name>` in the live ini. Pure logic is
-in `src/config/profiles.*` (tested); I/O in `src/config/profiles_io.h`.
+`actions` holds a list of rules, each with a program and its own value for some keys. Profiles
+(one full copy of the settings per file) were removed for this in 0.34.0.
 
-**Global keys never travel with a profile.** `IsGlobalProfileKey` (`src/config/profiles.h`) covers
-`profile`, the UI-only keys `onboarded`, `uiTheme`, `uiPalette`, `showAdvanced`, `trayPinned` and
-`uiHighResNoticeOff`, and the session-only screen colour `kSessionKeys` (`colorWarmPct`,
-`colorDimPct`, `colorSatPct`). `MakeProfileText` strips them from profile files; `MakeLiveText`
-carries them over from the old live text. Both work line by line and keep comments and order. The
-UI's `GLOBAL_KEYS` (`ui/src/session.js`) is pinned to the same set through
-`tests/fixtures/global_keys.txt`, which a doctest and a node test (`npm run test:rules`) both read.
+```
+actions=<exe>:<front|running>:<on|off>:<key>=<value>,<key>=<value>|<next rule>
+```
 
-**The tray menu is saved with a profile** (2026-11-21). The five tray layout keys (`kProfileUiKeys`:
-`trayPerf`, `traySliders`, `traySliderOrder`, `trayToggles`, `trayToggleOrder`) are UI-only (no
-reload) but profile keys: editing the tray menu lights Save, and a switch brings that profile's
-tray menu. A side without them reads as the default layout (`TrayLayoutDefaults`). They were
-global before, so `MigrateIniFiles` gives every profile that has none of them the live ini's once
-(`AddMissingTrayKeys`), then marks the live ini with the global `trayInProfiles=1` so it never runs again.
+- **The model is pure** (`src/config/actions.*`, `tests/test_actions.cpp`): `ParseActions`,
+  `WriteActions`, `ActiveOverrides`. The page has the same format in `ui/src/actions/actionsModel.js`.
+  A malformed rule is skipped, and `IsRuleKey` drops keys a rule may not carry (UI-only, session-only,
+  `actions` itself).
+- **Which rule wins, per key:** a program in front beats one that is only running; within each kind
+  the highest in the list wins.
+- **A rule never writes the ini.** The config in use is `ParseConfig(ini text + "\n" +
+  ActiveOverrides(...))`: the last line for a key wins, so every clamp and bind rule applies to a
+  rule's values too. A key no rule sets follows the ini, also when it changes later. A key a rule
+  sets stays the rule's, even when it equals the ini's value.
+- **The tick applies them** (`ApplyActions` in `src/core/main.cpp`, after `PollConfigReload`; the idle loop's
+  100 ms timeout is enough). It rebuilds the config only when the set of lines changes, and waits
+  while a bound key or button is held, so a hold never loses its release to a rebind.
+- **In front** (`TrackFrontProgram`) keeps the last real program: the shell, transient overlays and
+  Wind's own windows do not count, unless a rule names them. A closed or minimized window ends it.
+- **Running** comes from `AppWatch` (`src/core/app_watch.*`): a worker thread takes a process
+  snapshot every 2 s, and only while an enabled running rule exists. Never take one on the tick thread.
+- **`appMouseLocked`, `appShareKeys`, `appAnchor`** exist for in-front rules only. They replaced the
+  `lockApps` and `noSwallowApps` lists. `appAnchor` switches Anchor to centre on when its rule starts
+  and off when it stops; the hotkey still toggles in between.
 
-**Screen colour is session-only** (2026-11-21). Warmth, Brightness and Saturation apply at once but
-are never saved, never count as unsaved, and keep their value across a profile switch, a Discard
-and a self-triggered restart. A plain start puts them back to the template defaults
-(`ResetSessionKeys`, run by `ResetSessionToProfile`).
+**Every change is saved at once.** There is no Save or Discard: the ini is the only state.
 
-**Session model: the live ini is the session, the profile file is the saved state.**
+**Screen colour is session-only** (2026-11-21). Warmth, Brightness and Saturation go back to the
+defaults at a plain start (`ResetSessionKeys`). `%LOCALAPPDATA%\Wind\session.keep` marks a restart
+Wind triggered itself, which keeps them; it is consumed once.
 
-- Every settings change writes only the live ini, and the core hot-reloads it.
-- The profile file changes on Save (`saveSession`) or when a keybind is captured
-  (`setConfigPersist`, which writes that key to both).
-- Unsaved means `SessionDiffers(live, profile)`: a profile-scoped key differs; globals ignored.
-  Values compare trimmed and numerically (`1.0` equals `1`), and a key one side lacks reads as its
-  built-in default when the first-run template carries it, so a tray slider dragged back to its
-  default is not "unsaved" (`model` is excluded from that rule; keys outside the template stay
-  missing-versus-present).
-- At start the core runs `ResetSessionToProfile`, so unsaved changes and the screen colour never survive a restart,
-  unless `%LOCALAPPDATA%\Wind\session.keep` marks a restart Wind triggered itself (Restart Wind, or
-  an engine change or profile switch with a model change while Wind runs one engine). It is
-  consumed once.
-- Tray Quit compares the files and prompts Save, Discard or Cancel. After the prompt it re-reads the
-  live ini under the write lock and stops if the active profile changed meanwhile; Discard re-reads
-  the profile file. A prompt that fails to open stops Quit (never a silent drop), and the prompt
-  cancels itself when the served Wind exits (`ServedWindExited`), so it never acts on a new Wind.
+**Start-up pass** (`PrepareIniAtStart`, `src/config/ini_io.h`), before anything parses the ini: it
+creates the commented default file when there is none, then runs the one-time migrations (wheel binds,
+Warmth scale, the two app lists into in-front rules, the `profile` and `trayInProfiles` keys dropped). The settings in
+use stay. Before the 0.34.0 change it copies the ini to `magnifier.ini.before-0.34`. Old files in
+`profiles\` are left on disk, unread.
 
-**Switching** (Settings or the tray flyout, one implementation: `wind::SwitchProfile` in
-`src/config/profile_switch.h`; each surface only maps its result to its own messages):
-
-1. Read and check the profile with `ProfileTextError`, which rejects binary, oversized or
-   unparseable text. A read failure is distinct from an empty file; treating a locked file as empty
-   would reset the user to defaults.
-2. Settings asks Save, Discard or Cancel when the session has unsaved changes. The tray flyout
-   asks too, through its own `ConfirmSwitch` prompt (`src/tray_app/`).
-3. Write `MakeLiveText(profile, oldLive, name)` over the live ini.
-4. The core hot-reloads it, `model` included (`running.model` reads `live`). Only when Wind runs
-   one engine (`running.model` names it) and the parsed `model` differs does the surface relaunch
-   `Wind.exe` (`EngineSwitchesLive`, `src/config/profiles_io.h`), writing `session.keep` first. If that
-   relaunch fails, it writes the old `model` back (`RevertModelAfterFailedRelaunch`, also used by
-   the tray's engine pick), so the ini always matches the running engine.
-
-**That relaunch uses the eviction handshake, never a kill.** The new instance finds the
+**An engine change that needs a relaunch** (only when Wind runs one engine, `EngineSwitchesLive`) uses the eviction handshake, never a kill: the new instance finds the
 single-instance mutex held, sets `Local\Wind_QuitRequest` and waits for the old one to exit. Only a
-clean exit restores the OS cursor and releases `ClipCursor`.
-
-**An empty profile file means factory defaults**: every profile key falls back to its `ParseConfig`
-default. "New profile" writes a near-empty file (a comment plus `model=transform`) and switches to it.
-"Duplicate current" (`createProfile` with `fromCurrent=1`) instead writes `MakeProfileText(live)`: the
-session as it stands, unsaved changes included, so `model` is unchanged (no restart) and the
-outgoing profile is not mirrored into (`DoSwitchProfile(name, mirrorOutgoing=false)`).
-
-**Seeding.** `EnsureProfilesSeeded` runs at startup before the ini mtime is recorded. With no
-`profiles\` directory it creates one, saves the current settings as `Default.ini` and writes
-`profile=Default`. The directory is the latch, so a failed `Default.ini` write removes it again, and
-the function returns false: `createProfile` then fails rather than create the directory itself. On a
-first run with no ini at all the seed text is `DefaultIniText()` (the commented template), so the
-live ini is the template plus `profile=Default`, not a one-line file that `LoadConfig` would accept
-as complete.
-
-**Listing** (`ListProfileFiles`) keeps only long names ending in `.ini`: `*.ini` also matches 8.3
-short names, so a backup such as `Work.ini_bak` would otherwise list as a phantom profile.
-
-**Names** become file names: `ProfileNameError` rejects path and control characters, leading or
-trailing dots and spaces, reserved device names and names over 40 characters. Matching is
-case-insensitive (`SameProfileName`).
+clean exit restores the OS cursor and releases `ClipCursor`. If the relaunch fails, the old `model`
+is written back (`RevertModelAfterFailedRelaunch`).
 
 ## Key reference
 
@@ -208,7 +169,6 @@ Every key works in the ini whether or not Settings shows it. Keys hot-reload unl
 | `fixedViewVk`/`fixedViewMods`, `fixedViewOn` | Anchor to centre: toggle a zoomed view fixed on the screen centre (#512) |
 | `recenterVk`/`recenterMods` | Recentre the view on the cursor |
 | `quickZoomHotkeyMode`, `quickZoomModifier` (default Ctrl), `quickZoomVk`/`quickZoomMods`, `quickZoomDefault` (4.0) | Quick zoom: modifier + a zoom key (mode 0) or a dedicated hotkey (mode 1) toggles between 1x and the remembered level |
-| `noSwallowApps` | Exes where the keyboard hook is dropped |
 
 **Zoom and view.**
 
@@ -220,7 +180,7 @@ Every key works in the ini whether or not Settings shows it. Keys hot-reload unl
 | `mouseAlign` (0 centred, 1 within the edges), `mouseMarginPct` | Where the pointer sits while the view moves |
 | `trackCaret` (1), `trackFocus` (0), `trackAlign`, `trackGlideMs` (200), `trackMarginPct` (15) | Follow the text caret and keyboard focus; `trackMarginPct` is the within-edges margin, % of the view on each side |
 | `trackJava` (1) | Read Java apps' caret through the Java Access Bridge; 0 never loads the bridge DLL (#515, see 07) |
-| `lockApps`, `warpLock` (0) | Games whose sessions pan from raw mouse motion; heuristics for unlisted games |
+| `warpLock` (0) | Heuristics that find games which hold the pointer. For one game: Mouse-locked game in its Actions rule |
 | `multiMonitor` (1) | 1 follows the cursor's monitor at each zoom-in; 0 keeps the primary |
 
 **Image and cursor.**
@@ -232,8 +192,8 @@ Every key works in the ini whether or not Settings shows it. Keys hot-reload unl
 | `renderScaling` (0), `upscaleTiming` (0) | Render engine scaling: 0 nearest, 1 xBR, 2 NVIDIA Image Scaling (Settings: Render scaling, [04](04-render-engine.md)); `bilinear` is retired and only migrates (0 keeps nearest). `upscaleTiming=1` logs the filter's GPU time |
 | `sharpness`, `brightness`, `hdrTonemap` (1) | Render engine image |
 | `cursorConstantSize` (0), `cursorVisibility` (`auto`) | Render cursor size and when it is drawn |
-| `colorSatPct` (100) | Session-only like warmth and brightness (reset at every start, never in a profile). Saturation, 20-150 (never 0: greyscale merges text colours); applied before warmth and brightness ([04](04-render-engine.md)) |
-| `colorWarmPct` (0), `colorDimPct` (100) | Warmth and brightness filter. Warmth 50 = 1200 K (Night light at full), 100 = pure red ([04](04-render-engine.md)). `colorWarmScale=2` marks the scale: at start, `MigrateWarmScale` halves `colorWarmPct` once in the live ini and every profile that lacks it (2026-11-21), so new profile seeds carry it |
+| `colorSatPct` (100) | Session-only like warmth and brightness (reset at every start). Saturation, 20-150 (never 0: greyscale merges text colours); applied before warmth and brightness ([04](04-render-engine.md)) |
+| `colorWarmPct` (0), `colorDimPct` (100) | Warmth and brightness filter. Warmth 50 = 1200 K (Night light at full), 100 = pure red ([04](04-render-engine.md)). `colorWarmScale=2` marks the scale: at start, `MigrateWarmScale` halves `colorWarmPct` once in an ini that lacks it (2026-11-21) |
 | `outline*` | Zoom outline |
 
 **Engine.** `model` applies live on the config reload (#455); Wind relaunches only when one engine
@@ -248,12 +208,15 @@ failed to init.
 | `vsync` (1), `dwmFlush` (0), `gameFpsCap`, `gpuPriority` (restart) | Render pacing and game coexistence |
 | `zorderBand` (0, restart) | 16 covers the shell in the UIAccess build, at the cost of the Snipping Tool ([04](04-render-engine.md)) |
 
-**Global and UI.** `profile`, `onboarded`, `uiPalette` (`grey`, `ember`, `ocean`, `hicon`),
+**Per program.** `actions`, see [above](#actions-settings-per-program). `appMouseLocked`, `appShareKeys` and
+`appAnchor` (0) belong in a rule; set in the ini itself they apply everywhere.
+
+**UI.** `onboarded`, `uiPalette` (`grey`, `ember`, `ocean`, `hicon`),
 `showAdvanced`, `trayPinned` (1 = keep the tray icon on the taskbar, 0 = hidden-icons overflow; applied by WindTray),
 `uiHighResNoticeOff` (1 = the Smooth transform scaling notice is never shown; set by its
 "Don't show this again" box, #441).
 `uiTheme` is a legacy key, ignored. The tray layout keys `trayPerf`, `traySliders`,
-`traySliderOrder`, `trayToggles`, `trayToggleOrder` are UI-only but saved with a profile.
+`traySliderOrder`, `trayToggles`, `trayToggleOrder` are UI-only too.
 
 **Transform and diagnostics.** Hot unless noted; the full text is on the `Config` field.
 

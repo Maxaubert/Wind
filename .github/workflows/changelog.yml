@@ -1,0 +1,23 @@
+# Copyright (c) 2026 Max Aubert. All rights reserved.
+# Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
+# A PR that changes an app needs a new version and a What's new section for it (tools/changelog.ps1).
+# No path filter: this is a required check, and a skipped required check blocks the merge.
+name: changelog
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  whats-new:
+    runs-on: ubuntu-latest
+    steps:
+      # The PR's merge commit and its parents: HEAD^1 is main, so the diff is exactly this PR.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: New version and What's new section
+        shell: pwsh
+        run: ./tools/changelog.ps1 -Check -Base HEAD^1 -Head HEAD

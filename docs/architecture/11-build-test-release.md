@@ -26,7 +26,7 @@ compile the same sources with different defines, and the tray and settings hosts
 | `installer` | `dist\Wind-Setup-x64-<ver>.exe` | `makensis /WX installer\wind.nsi` (packs `build\*.exe` and `ui\dist`), then `tools\installer_check.ps1` |
 
 **A dev build's runtime files live in `build\`.** `build\` is writable, so `ResolveIniPath()` and
-`ResolveLogDir()` keep a dev build's `magnifier.ini`, `profiles\` and `logs\` next to
+`ResolveLogDir()` keep a dev build's `magnifier.ini` and `logs\` next to
 `build\Wind.exe`, as they did at the root before. Deleting `build\` deletes them too; an ini left at
 the root by an older clone is no longer read (move it into `build\` to keep it). A self-test writes
 `wind_selftest.png` and `wind_hdr_diag.txt` to its working directory, so
@@ -56,7 +56,7 @@ headlessly, so the unit tests are the only verification loop that runs everywher
 
 - The `test` target compiles `tests\*.cpp` with `/DWIND_TESTS` against only the pure sources. The
   authoritative list is the `:test` target in `build.bat`; today it is `transform`,
-  `zoom_controller`, `config`, `profiles`, `cursor_mapper`, `lock_detector`, `cursor_lock`,
+  `zoom_controller`, `config`, `ini_keys`, `actions`, `cursor_mapper`, `lock_detector`, `cursor_lock`,
   `crosshair`, `ini_edit`, `logging`, `tray_items`, `hitch_record`, `render_params` and
   `tray_app/tray_pin_logic`.
 - Header-only pure modules (`engine_pick.h`, `drag_follow.h`, `hdr_scale.h`, `keybind_rules.h`,
@@ -67,12 +67,11 @@ headlessly, so the unit tests are the only verification loop that runs everywher
   the example: `ParseConfig` and `StripUiOnlyKeys` above, `LoadConfig` and the only
   `#include <windows.h>` below.
 - Thin header-only Win32 I/O layers may be tested too, from a test file that includes
-  `<windows.h>` itself: `tests/test_profiles_io.cpp` exercises `src/config/profiles_io.h` against real
+  `<windows.h>` itself: `tests/test_ini_io.cpp` exercises `src/config/ini_io.h` against real
   temp files. They need no Wind runtime, so they still run headless.
 - `tests/fixtures/keybind_cases.txt` is shared by the C++ and the JavaScript bind rules. The JS half
   is `ui/tests/keybind-rules.nodetest.mjs`, run by `npm run test:rules` in `ui/` (`node --test`, no
-  browser) and by CI. `tests/fixtures/global_keys.txt` does the same for the profile-global keys
-  (`ui/tests/global-keys.nodetest.mjs`).
+  browser) and by CI.
 - Config defaults are checked from both sides. `tests/test_config_defaults.cpp` walks every key of
   `DefaultIniText()` against `Config{}` (a new template key needs an `F(key)` line there) and compares
   `tests/fixtures/config_defaults.txt` (key, clamp min and max, default; generated from `Config{}` and
@@ -149,8 +148,8 @@ install-location chooser, because UIAccess is granted only in a secure location.
 
 The picture has no controls a screen reader or the keyboard can use, so setup also carries an
 accessible plain mode of stock MUI pages (`installer/plain.nsh`, issue #513). `.onInit` picks it on
-`/ACCESSIBLE`, a running NVDA, JAWS or Narrator, or high contrast, never under `/S` (not
-`SPI_GETSCREENREADER`: other apps leave it set); both page
+`/ACCESSIBLE`, a running NVDA, JAWS or Narrator, the system screen reader flag
+(`SPI_GETSCREENREADER`, #643), or high contrast, never under `/S`; both page
 sets are listed and each skips itself when the other runs. Details in `installer/README.md`.
 
 **Elevation rules** (`installer/app.nsh`):
@@ -159,7 +158,7 @@ sets are listed and each skips itself when the other runs. Details in `installer
    HKCU is the elevated token's, which is an admin's whenever a standard user elevated with other
    credentials. Autostart goes in HKLM `...\CurrentVersion\Run`.
 2. **Launch Wind through explorer.exe, not `Exec`.** `Exec` hands Wind the admin token, and
-   `ResolveIniPath()` then puts the ini, profiles and logs in the admin's profile.
+   `ResolveIniPath()` then puts the ini and logs in the admin's profile.
 3. **Stop Wind by asking, not killing.** `WIND_QUIT_RUNNING` sets `Local\Wind_QuitRequest` and waits
    for the process to exit; only a clean exit restores the OS cursor and releases `ClipCursor`. The
    single-instance mutex frees ~3 ms into teardown, long before the process is gone, so the macro
@@ -199,9 +198,20 @@ flowchart TD
   `tests/test_version.cpp` fails when `WIND_VERSION_STR` drifts from the three numbers.
 - Each release carries the installer twice: `Wind-Setup-x64-<ver>.exe` and the stable name
   `Wind-Setup-x64.exe`, so `releases/latest/download/Wind-Setup-x64.exe` always serves the newest.
-- Release notes come from `.github/release-notes.md`; the workflow fills `__VERSION__`,
+- **What's new** (`CHANGELOG.md`, for the Mac `mac/CHANGELOG.md`): one section `## <version>` per
+  version, in plain words for users. The release page shows it at the top; without a section for the
+  current version nothing is released. `changelog.yml` checks every PR with `tools/changelog.ps1`: a
+  change to files that end up in an app needs a new version and its section. Docs, tests, tooling,
+  workflows and npm package updates do not. `ui-shared/src` ships in both apps, so a new version of
+  either one covers it.
+- Write each item as `- New: ...`, `- Faster: ...` or `- Fixed: ...`. The in-app update panel reads the
+  release page's What's new (`src/platform/update_check.*`): the prefix picks its icon (flame, bolt,
+  wrench; no prefix counts as new) and is dropped from the text. A wrapped item may go on in indented
+  lines; nested sub-points are left out of the panel.
+- Release notes come from `.github/release-notes.md`; the workflow fills `__WHATS_NEW__`, `__VERSION__`,
   `__SHA256__` and `__COMMIT__`. The trigger skips `*.md`, `docs/**` and `tools/testenv/**`, but takes
-  back what ships with the installer: `LICENSE`, `THIRD-PARTY-NOTICES.md` and the release notes.
+  back what ships with the installer (`LICENSE`, `THIRD-PARTY-NOTICES.md`), the release notes and
+  `CHANGELOG.md`.
 - Tests gate the build: the doctest suite, the JS keybind-rule test and the Playwright UI suite
   must all pass before anything is published. A concurrency group serializes runs.
 - The build itself (version read, test gates, `tools/release.ps1`) is the composite action

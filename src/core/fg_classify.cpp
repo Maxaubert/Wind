@@ -73,7 +73,7 @@ bool IsChurnyFg(HWND fg) {
 }
 
 // Is the foreground window's exe named in a comma-separated list? Shared by every exe-list check
-// (transformExclude, noSwallowApps, the built-in overlay names) so they all match identically:
+// (transformExclude, renderExclude, the built-in overlay names) so they all match identically:
 // bare file name, case-insensitive, exact - never a path.
 bool FgExeInList(HWND fg, const std::string& list) {
     if (list.empty()) return false;
@@ -148,14 +148,6 @@ bool IsShellDesktopFg(HWND fg) {
     char cls[16]{};   // "Progman"/"WorkerW" fit; a longer class truncates and simply won't match
     GetClassNameA(fg, cls, sizeof(cls));
     return wind::IsShellDesktopClass(cls);
-}
-
-// Keyboard-hook suspension list (issue #156): while one of these apps is foreground the LL keyboard
-// hook is uninstalled, so Windows' input thread stops round-tripping every keystroke through us and
-// the mouse stream to that app is never stalled. Unlike the transform exclusion this does NOT
-// require fullscreen: the user named the app, so honour it whenever it is in front.
-bool IsNoSwallowApp(HWND fg, const Config& cfg) {
-    return FgExeInList(fg, cfg.noSwallowApps);
 }
 
 }  // namespace wind

@@ -2,7 +2,7 @@
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
 // The tray flyout's interaction logic (issue #313, plan task 4): the write throttle, slider value
 // maths and ini formatting, the toggle writes (incl. "Keep within the edges" = two keys), keyboard
-// focus order and the profile list popup. All pure; flyout_window.cpp wires them to messages.
+// focus order and the list popup. All pure; flyout_window.cpp wires them to messages.
 #include "../third_party/doctest.h"
 #include "flyout_model.h"
 #include "flyout_icons.h"
@@ -110,7 +110,7 @@ TEST_CASE("every slider has a positive step and a range it can walk") {
 }
 
 TEST_CASE("slider press: starts a drag on or just beside the track, not on the icon or the value") {
-    const Geometry g = ComputeGeometry(false, 2, 0, 40);
+    const Geometry g = ComputeGeometry(false, 2, 0);
     const IRect& tr = g.sliderTrack[1];
     const int y = (tr.t + tr.b) / 2;
     CHECK(SliderTrackHit(g, 1, (tr.l + tr.r) / 2, y));
@@ -164,26 +164,25 @@ TEST_CASE("toggle writes: applying keeps every other key") {
 
 // ---------------------------------------------------------------- keyboard focus
 
-TEST_CASE("focus order: sliders, then toggle segments, then profile, Settings, Quit") {
-    const Geometry g = ComputeGeometry(true, 2, 3, 40);
-    CHECK(FocusCount(g) == 2 + 3 + 3);
+TEST_CASE("focus order: sliders, then toggle segments, then Settings, Quit") {
+    const Geometry g = ComputeGeometry(true, 2, 3);
+    CHECK(FocusCount(g) == 2 + 3 + 2);
     CHECK(FocusHit(g, 0) == Hit{ HitKind::Slider, 0 });
     CHECK(FocusHit(g, 1) == Hit{ HitKind::Slider, 1 });
     CHECK(FocusHit(g, 2) == Hit{ HitKind::Toggle, 0 });
     CHECK(FocusHit(g, 4) == Hit{ HitKind::Toggle, 2 });
-    CHECK(FocusHit(g, 5) == Hit{ HitKind::Profile, 0 });
-    CHECK(FocusHit(g, 6) == Hit{ HitKind::Settings, 0 });
-    CHECK(FocusHit(g, 7) == Hit{ HitKind::Quit, 0 });
-    CHECK(FocusHit(g, 8).kind == HitKind::None);
+    CHECK(FocusHit(g, 5) == Hit{ HitKind::Settings, 0 });
+    CHECK(FocusHit(g, 6) == Hit{ HitKind::Quit, 0 });
+    CHECK(FocusHit(g, 7).kind == HitKind::None);
     CHECK(FocusHit(g, -1).kind == HitKind::None);
     for (int i = 0; i < FocusCount(g); ++i) CHECK(FocusIndex(g, FocusHit(g, i)) == i);
     CHECK(FocusIndex(g, Hit{}) == -1);
 }
 
 TEST_CASE("focus order: with no sliders or toggles only the bottom row is reachable") {
-    const Geometry g = ComputeGeometry(false, 0, 0, 40);
-    CHECK(FocusCount(g) == 3);
-    CHECK(FocusHit(g, 0) == Hit{ HitKind::Profile, 0 });
+    const Geometry g = ComputeGeometry(false, 0, 0);
+    CHECK(FocusCount(g) == 2);
+    CHECK(FocusHit(g, 0) == Hit{ HitKind::Settings, 0 });
 }
 
 TEST_CASE("focus: Tab and Shift+Tab wrap, and start at the first or last control") {
@@ -197,7 +196,7 @@ TEST_CASE("focus: Tab and Shift+Tab wrap, and start at the first or last control
 }
 
 TEST_CASE("focus rect: every focusable control has a non-empty rect inside the flyout") {
-    const Geometry g = ComputeGeometry(true, 4, 3, 40);
+    const Geometry g = ComputeGeometry(true, 4, 3);
     for (int i = 0; i < FocusCount(g); ++i) {
         const IRect r = FocusRect(g, FocusHit(g, i));
         CHECK(r.w() > 0);
@@ -209,9 +208,9 @@ TEST_CASE("focus rect: every focusable control has a non-empty rect inside the f
     CHECK(FocusRect(g, Hit{}).w() == 0);
 }
 
-// ---------------------------------------------------------------- profile list popup
+// ---------------------------------------------------------------- list popup
 
-TEST_CASE("profile list: geometry grows with the rows and the widest name, within limits") {
+TEST_CASE("list popup: geometry grows with the rows and the widest name, within limits") {
     const ListGeometry few = ComputeList(2, 40);
     CHECK(few.row.size() == 2);
     CHECK(few.width == kListMinW);
@@ -224,7 +223,7 @@ TEST_CASE("profile list: geometry grows with the rows and the widest name, withi
     for (const IRect& r : wide.row) CHECK(r.r <= wide.width);
 }
 
-TEST_CASE("profile list: hit test picks the row, the padding between and outside pick none") {
+TEST_CASE("list popup: hit test picks the row, the padding between and outside pick none") {
     const ListGeometry g = ComputeList(3, 40);
     CHECK(ListHitTest(g, 20, g.row[0].t + 3) == 0);
     CHECK(ListHitTest(g, 20, g.row[2].b - 1) == 2);
@@ -232,7 +231,7 @@ TEST_CASE("profile list: hit test picks the row, the padding between and outside
     CHECK(ListHitTest(g, 20, g.height + 5) == -1);
 }
 
-TEST_CASE("profile list: arrow keys clamp and start from the ends") {
+TEST_CASE("list popup: arrow keys clamp and start from the ends") {
     CHECK(ListStep(-1, 3, +1) == 0);
     CHECK(ListStep(-1, 3, -1) == 2);
     CHECK(ListStep(0, 3, -1) == 0);
@@ -241,7 +240,7 @@ TEST_CASE("profile list: arrow keys clamp and start from the ends") {
     CHECK(ListStep(0, 0, +1) == -1);
 }
 
-TEST_CASE("profile list: opens above the button, below it when there is no room, always inside the work area") {
+TEST_CASE("list popup: opens above the button, below it when there is no room, always inside the work area") {
     const IRect work{ 0, 0, 1920, 1040 };
     const IRect btnBottom{ 1500, 980, 1600, 1012 };              // flyout bottom row with a bottom taskbar
     const Placement a = PlaceList(btnBottom, work, 200, 100, 4);
@@ -257,7 +256,7 @@ TEST_CASE("profile list: opens above the button, below it when there is no room,
     CHECK(c.x == 1920 - 200 - 4);
 }
 
-TEST_CASE("profile list: the check icon exists and parses") {
+TEST_CASE("list popup: the check icon exists and parses") {
     const char* p = IconPath("check");
     REQUIRE(p != nullptr);
 }

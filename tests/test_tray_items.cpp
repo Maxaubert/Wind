@@ -2,7 +2,7 @@
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
 #include "doctest.h"
 #include "tray_items.h"
-#include "profiles.h"
+#include "ini_keys.h"
 #include "ini_edit.h"
 using namespace wind;
 
@@ -201,15 +201,3 @@ TEST_CASE("WriteTrayLayout leaves other keys alone") {
     CHECK(v.size() == 6);
 }
 
-TEST_CASE("the five tray keys are profile keys (2026-11-21): saved with a profile, restored by a switch") {
-    for (const char* k : {"trayPerf", "traySliders", "traySliderOrder", "trayToggles", "trayToggleOrder"})
-        CHECK_FALSE(IsGlobalProfileKey(k));
-    std::string live = "maxLevel=8\ntrayPerf=1\ntraySliders=panSpeed\ntraySliderOrder=panSpeed,maxLevel\n"
-                       "trayToggles=trackCaret\ntrayToggleOrder=trackCaret,trackFocus\n";
-    CHECK(MakeProfileText(live) == live);
-    auto v = ReadIniValues(MakeLiveText("maxLevel=3\n", live, "Gaming"));
-    CHECK(v["maxLevel"] == "3");
-    CHECK(v.count("traySliders") == 0);   // that profile has the default tray menu
-    CHECK(SessionDiffers(live, "maxLevel=8\n"));
-    CHECK_FALSE(SessionDiffers(live, live));
-}

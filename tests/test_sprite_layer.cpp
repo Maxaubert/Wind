@@ -55,3 +55,25 @@ TEST_CASE("sprite layer: a foreground above band 16 (the snip overlay is 17) get
     CHECK(PickSpriteLayer(true, true, 17) == SpriteLayer::Low);
     CHECK(PickSpriteLayer(true, true, 18) == SpriteLayer::Low);
 }
+
+TEST_CASE("sprite layer: another UIAccess window over the sprite gets the low window") {
+    CHECK(PickSpriteLayer(true, true, 1, true) == SpriteLayer::Low);
+    CHECK(PickSpriteLayer(true, true, 16, true) == SpriteLayer::Low);
+    CHECK(PickSpriteLayer(true, true, 1, false) == SpriteLayer::High);
+}
+
+TEST_CASE("arrow settle: short arrow flashes keep the shape, a lasting arrow replaces it") {
+    wind::ArrowSettle s;
+    CHECK(s.hold(true, true, 1000));          // first arrow tick over a text box
+    CHECK(s.hold(true, true, 1090));
+    CHECK_FALSE(s.hold(false, true, 1097));   // the I-beam is back: the wait starts over
+    CHECK(s.hold(true, true, 1104));
+    CHECK(s.hold(true, true, 1223));
+    CHECK_FALSE(s.hold(true, true, 1224));    // 120 ms without a break: show the arrow
+}
+
+TEST_CASE("arrow settle: nothing is held when an arrow or nothing is on screen") {
+    wind::ArrowSettle s;
+    CHECK_FALSE(s.hold(true, false, 1000));
+    CHECK_FALSE(s.hold(false, false, 1001));
+}

@@ -85,8 +85,11 @@ Setup runs plain when any of these holds:
 
 - `/ACCESSIBLE` is on the command line (any case): `Wind-Setup-x64-<ver>.exe /ACCESSIBLE`.
 - A screen reader is running: NVDA (its `wxWindowClassNR` / `NVDA` window, or `nvda.exe`), JAWS
-  (`jfw.exe`) or Narrator (`Narrator.exe`). The system flag `SPI_GETSCREENREADER` is deliberately
-  not used: other apps leave it set with no screen reader running.
+  (`jfw.exe`) or Narrator (`Narrator.exe`).
+- The system screen reader flag (`SPI_GETSCREENREADER`) is on, which covers other screen readers
+  (#643). It can stay on after its program is gone; that user gets the plain pages, which install
+  the same. The name checks stay because Microsoft says Narrator does not set the flag (on Windows
+  build 26300 it does).
 - High contrast is on (the art ignores the user's colours).
 
 A silent install (`/S`) never runs plain mode and behaves exactly as before. Plain mode skips

@@ -1,8 +1,7 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
-// Preferences page (#318, Task 4): the Mode switch, the built-in themes (tokens change with uiPalette and the
-// resolved mode) and the profile dropdown with its New and delete dialogs, against a mock host that
-// implements the session and profile messages.
+// Preferences page (#318): the built-in themes (tokens change with uiPalette), the advanced switch and the
+// troubleshooting rows, against a mock host.
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { themes } from '../../ui-shared/src/design/themes.js';
@@ -14,15 +13,11 @@ test.beforeEach(async ({ page }) => {
     const init = () => {
       if (window.__live) return;
       window.__live = { maxLevel: '12', model: 'transform', uiTheme: 'dark', ...(window.__cfgExtra || {}) };
-      window.__saved = { ...window.__live };
-      window.__profiles = { names: window.__names || ['Default', 'Gaming'], active: 'Default' };
     };
     const listeners = new Set();
     const send = (data) => listeners.forEach((fn) => fn({ data }));
     window.__hostSend = send;
-    const cfg = () => ({ type: 'config', values: { ...window.__live }, saved: { ...window.__saved },
-                         profiles: { names: [...window.__profiles.names], active: window.__profiles.active } });
-    const reply = (ok = true, error = '') => send({ type: 'profiles', names: [...window.__profiles.names], active: window.__profiles.active, ok, error });
+    const cfg = () => ({ type: 'config', values: { ...window.__live } });
     window.chrome = { webview: {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
@@ -30,27 +25,7 @@ test.beforeEach(async ({ page }) => {
         init();
         if (msg.type === 'getConfig') send(cfg());
         else if (msg.type === 'setConfig') window.__live[msg.key] = msg.value;
-        else if (msg.type === 'setConfigPersist') { window.__live[msg.key] = msg.value; window.__saved[msg.key] = msg.value; }
-        else if (msg.type === 'saveSession') {
-          for (const k of Object.keys(window.__live)) if (k !== 'uiTheme') window.__saved[k] = window.__live[k];
-          send({ type: 'sessionSaved', ok: true });
-        } else if (msg.type === 'discardSession') {
-          for (const k of Object.keys(window.__saved)) window.__live[k] = window.__saved[k];
-          send(cfg());
-        } else if (msg.type === 'mpoState') send({ type: 'mpoState', disabled: false, bootKnown: true, atBoot: false });
-        else if (msg.type === 'switchProfile') { window.__profiles.active = msg.name; reply(); }
-        else if (msg.type === 'createProfile') {
-          // The host starts a new profile from the defaults (globals carry over) and switches to it.
-          window.__profiles.names.push(msg.name); window.__profiles.active = msg.name;
-          // fromCurrent: the host builds the profile from the live session, unsaved changes included.
-          if (msg.fromCurrent === '1') window.__saved = { ...window.__live };
-          else { window.__live = { model: 'transform', uiTheme: window.__live.uiTheme }; window.__saved = { ...window.__live }; }
-          reply();
-        } else if (msg.type === 'deleteProfile') {
-          window.__profiles.names = window.__profiles.names.filter((n) => n !== msg.name);
-          if (window.__profiles.active === msg.name) window.__profiles.active = window.__profiles.names[0];
-          reply();
-        }
+        else if (msg.type === 'mpoState') send({ type: 'mpoState', disabled: false, bootKnown: true, atBoot: false });
       },
     } };
   });
@@ -62,8 +37,6 @@ const css = (loc, prop) => loc.evaluate((el, p) => getComputedStyle(el).getPrope
 const key = (page, k) => page.locator('[data-key="' + k + '"]');
 const app = (page) => page.locator('.wnd.app');
 const token = async (page, name) => (await css(app(page), '--' + name)).trim();
-const trig = (page) => key(page, '__profiles').locator('.trig');
-const openList = (page) => trig(page).click();
 
 // ---- Dark only (#324) -----------------------------------------------------------------------------
 
@@ -132,7 +105,7 @@ test('theme picker keyboard: Left/Right moves and applies, the focus ring is for
   await expect(app(page)).toHaveAttribute('data-palette', 'grey');
 });
 
-test('picking a theme restyles the window, writes uiPalette and is never unsaved', async ({ page }) => {
+test('picking a theme restyles the window, and writes uiPalette', async ({ page }) => {
   await page.goto('/');
   await go(page, 'prefs');
   await expect(app(page)).toHaveAttribute('data-palette', 'grey');
@@ -146,7 +119,6 @@ test('picking a theme restyles the window, writes uiPalette and is never unsaved
   await picker.getByRole('radio', { name: 'Deep ocean' }).click();
   expect(await token(page, 'fill')).toBe('#5aaaf5');
   expect((await sent(page, 'setConfig')).filter((m) => m.key === 'uiPalette').map((m) => m.value)).toEqual(['ember', 'ocean']);
-  await expect(page.locator('.capsule')).toHaveCount(0);
 });
 
 test('every theme has its own block, and the saved theme loads at launch', async ({ page }) => {
@@ -212,174 +184,16 @@ test('a removed theme id reads as Wind grey, and the sharp radii belong to High 
   }
 });
 
-// ---- Profiles -------------------------------------------------------------------------------------
-
-test('the profile row is a dropdown plus New; the open list has a trash per deletable profile', async ({ page }) => {
-  await page.addInitScript(() => { window.__names = ['Default', 'Gaming', 'Work']; });
-  await page.goto('/');
-  await go(page, 'prefs');
-  const row = key(page, '__profiles');
-  await expect(row.getByRole('button')).toHaveText(['Default', 'New']);   // nothing else on the row
-  await expect(row.getByRole('listbox')).toHaveCount(0);
-  await openList(page);
-  await expect(row.getByRole('option')).toHaveText(['Default', 'Gaming', 'Work']);
-  await expect(row.getByRole('option', { selected: true })).toHaveText('Default');
-  await expect(row.getByRole('button', { name: /^Delete profile / })).toHaveCount(2);   // not on Default (host-protected)
-  await page.keyboard.press('Escape');
-  await expect(row.getByRole('listbox')).toHaveCount(0);
-});
-
-test('with one profile left there is no trash at all', async ({ page }) => {
-  await page.addInitScript(() => { window.__names = ['Default']; });
-  await page.goto('/');
-  await go(page, 'prefs');
-  await openList(page);
-  await expect(key(page, '__profiles').getByRole('option')).toHaveCount(1);
-  await expect(key(page, '__profiles').getByRole('button', { name: /^Delete profile / })).toHaveCount(0);
-});
-
-test('choosing a profile in the list switches to it', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'prefs');
-  await openList(page);
-  await page.getByRole('option', { name: 'Gaming' }).click();
-  await expect(trig(page)).toHaveText('Gaming');
-  expect((await sent(page, 'switchProfile')).map((m) => m.name)).toEqual(['Gaming']);
-});
-
-test('trash asks to confirm: Cancel keeps the profile, Delete removes it', async ({ page }) => {
-  await page.addInitScript(() => { window.__names = ['Default', 'Gaming', 'Work']; });
-  await page.goto('/');
-  await go(page, 'prefs');
-  await openList(page);
-  await page.getByRole('button', { name: 'Delete profile Gaming' }).click();
-  const dlg = page.getByRole('dialog', { name: 'Delete profile' });
-  await expect(dlg).toContainText('Delete "Gaming"? This cannot be undone.');
-  await expect(dlg.getByRole('button')).toHaveText(['Cancel', 'Delete']);
-  await dlg.getByRole('button', { name: 'Cancel' }).click();
-  expect(await sent(page, 'deleteProfile')).toHaveLength(0);
-  await openList(page);
-  await page.getByRole('button', { name: 'Delete profile Gaming' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
-  await expect.poll(async () => (await sent(page, 'deleteProfile')).map((m) => m.name)).toEqual(['Gaming']);
-  await openList(page);
-  await expect(page.getByRole('option')).toHaveText(['Default', 'Work']);
-});
-
-test('New: the dialog suggests a name, checks it, and New starts from the defaults', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'prefs');
-  await key(page, '__profiles').getByRole('button', { name: 'New' }).click();
-  const dlg = page.getByRole('dialog', { name: 'New profile' });
-  const name = dlg.getByLabel('Name');
-  await expect(name).toHaveValue('Profile 3');
-  await expect(name).toBeFocused();
-  // Three buttons, no "Start from" choice (owner decision): Cancel, New, Duplicate current.
-  await expect(dlg.getByRole('button')).toHaveText(['Cancel', 'New', 'Duplicate current']);
-  await expect(dlg.getByRole('radio')).toHaveCount(0);
-  await name.fill('gaming');
-  await dlg.getByRole('button', { name: 'New', exact: true }).click();
-  await expect(dlg.getByRole('alert')).toHaveText('A profile with this name already exists.');
-  await expect(name).toBeFocused();
-  await name.fill('');
-  await dlg.getByRole('button', { name: 'Duplicate current' }).click();
-  await expect(dlg.getByRole('alert')).toHaveText('Enter a name for the profile.');
-  expect(await sent(page, 'createProfile')).toHaveLength(0);
-  await name.fill('Fresh');
-  await dlg.getByRole('button', { name: 'New', exact: true }).click();
-  await expect(dlg).toHaveCount(0);
-  await expect(trig(page)).toHaveText('Fresh');
-  expect((await sent(page, 'createProfile')).map((m) => [m.name, m.fromCurrent])).toEqual([['Fresh', '0']]);
-  expect(await sent(page, 'setConfigPersist')).toHaveLength(0);   // defaults: nothing copied in
-});
-
-test('New from the current settings copies them into the new profile, even with unsaved changes', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'zoom');
-  await page.locator('[data-key="maxLevel"] input[type=range]').fill('20');
-  await expect(page.locator('.capsule')).toContainText('1 unsaved change');
-  await go(page, 'prefs');
-  await key(page, '__profiles').getByRole('button', { name: 'New' }).click();
-  const dlg = page.getByRole('dialog', { name: 'New profile' });
-  await dlg.getByLabel('Name').fill('Copy');
-  await dlg.getByRole('button', { name: 'Duplicate current' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);   // no Save / Discard question: the changes come along
-  await expect(trig(page)).toHaveText('Copy');
-  // The host builds the profile from the live session (fromCurrent), so nothing is written back from
-  // the page: no model patch, no per-key persist, and the outgoing profile is never mirrored into.
-  expect((await sent(page, 'createProfile')).map((m) => [m.name, m.fromCurrent])).toEqual([['Copy', '1']]);
-  await expect.poll(async () => page.evaluate(() => [window.__live.maxLevel, window.__saved.maxLevel])).toEqual(['20', '20']);
-  await expect(page.locator('.capsule')).toHaveCount(0);
-  expect(await sent(page, 'setConfigPersist')).toHaveLength(0);
-});
-
-test('New from the defaults with unsaved changes asks Save / Discard first', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'zoom');
-  await page.locator('[data-key="maxLevel"] input[type=range]').fill('20');
-  await go(page, 'prefs');
-  await key(page, '__profiles').getByRole('button', { name: 'New' }).click();
-  const dlg = page.getByRole('dialog', { name: 'New profile' });
-  await dlg.getByLabel('Name').fill('Fresh');
-  await dlg.getByRole('button', { name: 'New', exact: true }).click();
-  const ask = page.getByRole('dialog', { name: 'Unsaved changes' });
-  await expect(ask).toBeVisible();
-  await ask.getByRole('button', { name: 'Discard' }).click();
-  await expect.poll(async () => (await sent(page, 'createProfile')).length).toBe(1);
-});
-
-test('the dialogs are keyboard friendly: Escape closes, Enter duplicates, focus returns to New', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'prefs');
-  const newBtn = key(page, '__profiles').getByRole('button', { name: 'New' });
-  await newBtn.click();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(newBtn).toBeFocused();
-  await newBtn.click();
-  await page.getByLabel('Name').fill('Quick');
-  await page.keyboard.press('Enter');   // Enter in the name field = Duplicate current, the old default
-  await expect(trig(page)).toHaveText('Quick');
-  await expect(page.locator('[role=status][aria-live=polite]')).toContainText('Created profile Quick from the current settings');
-});
-
-test('New profile: Tab walks name, Cancel, New, Duplicate current, and Cancel creates nothing', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'prefs');
-  await key(page, '__profiles').getByRole('button', { name: 'New' }).click();
-  const dlg = page.getByRole('dialog', { name: 'New profile' });
-  await expect(dlg.getByLabel('Name')).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(dlg.getByRole('button', { name: 'Cancel' })).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(dlg.getByRole('button', { name: 'New', exact: true })).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(dlg.getByRole('button', { name: 'Duplicate current' })).toBeFocused();
-  // The buttons sit on one row inside the dialog (measured once the open animation is done).
-  await dlg.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-  const box = await dlg.boundingBox();
-  const tops = new Set();
-  for (const b of await dlg.getByRole('button').all()) {
-    const r = await b.boundingBox();
-    tops.add(Math.round(r.y));
-    expect(r.x + r.width).toBeLessThanOrEqual(box.x + box.width);
-  }
-  expect(tops.size).toBe(1);
-  await dlg.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await sent(page, 'createProfile')).toHaveLength(0);
-});
-
 test('Troubleshooting is always there, and the advanced switch is the last row of General', async ({ page }) => {
   await page.goto('/');
   await go(page, 'prefs');
   await expect(page.locator('main .cap')).toHaveText(['General', 'Screen light', 'Troubleshooting']);
-  await expect(page.locator('main .card').first().locator('.row .label')).toHaveText(['Theme', 'Profile', 'Pin to taskbar', 'Show advanced settings']);
+  await expect(page.locator('main .card').first().locator('.row .label')).toHaveText(['Theme', 'Pin to taskbar', 'Show advanced settings']);
   await expect(page.locator('main .card').nth(1).locator('.row .label')).toHaveText(['Warmth', 'Brightness', 'Saturation']);
   await expect(page.locator('main .card').nth(2).locator('.row .label')).toHaveText(['Frame time logging', 'Export diagnostics', 'Open settings file']);
 });
 
-test('Pin to taskbar (#436): off by default, writes trayPinned, never an unsaved change', async ({ page }) => {
+test('Pin to taskbar (#436): off by default, writes trayPinned', async ({ page }) => {
   await page.goto('/');
   await go(page, 'prefs');
   const row = key(page, 'trayPinned');
@@ -391,15 +205,11 @@ test('Pin to taskbar (#436): off by default, writes trayPinned, never an unsaved
   expect((await sent(page, 'setConfig')).filter((m) => m.key === 'trayPinned').map((m) => m.value)).toEqual(['1']);
   await sw.uncheck({ force: true });
   expect((await sent(page, 'setConfig')).filter((m) => m.key === 'trayPinned').map((m) => m.value)).toEqual(['1', '0']);
-  // A global key: flipping it must not light up the unsaved-changes state.
-  await sw.check({ force: true });
-  await expect(page.locator('.capsule')).toHaveCount(0);
 });
 
 test('prefs files contain no em-dash', () => {
   const dash = String.fromCharCode(0x2014);
-  for (const f of ['../../ui-shared/src/prefs/ThemePicker.svelte', '../src/prefs/ProfilePicker.svelte', '../src/prefs/NewProfileDialog.svelte',
-    '../src/prefs/profileName.js', '../../ui-shared/src/design/themes.css', '../../ui-shared/src/design/themes.js',
+  for (const f of ['../../ui-shared/src/prefs/ThemePicker.svelte', '../../ui-shared/src/design/themes.css', '../../ui-shared/src/design/themes.js',
     '../../ui-shared/tools/gen-themes.cjs'])
     expect(readFileSync(new URL(f, import.meta.url), 'utf8'), f).not.toContain(dash);
 });

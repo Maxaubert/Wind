@@ -7,28 +7,35 @@
   //   values    the whole map (keybind rows read their sibling keys from it)
   //   onChange  onChange(val) for the row's own key
   //   onSet     onSet(key, val) for a sibling key (the extra-key switches)
-  //   live      live(patch) for keybind captures (written immediately by the page)
+  //   live      live(patch) for keybind captures; a second argument 'arm' or 'cancel' marks those steps
   //   tab       optional quiet tab name shown beside the label (search results)
-  //   extra     { runningModel, onRestart,
-  //             profiles: {names, active, onSwitch, onNew, onDelete}, version, onRepo, onAction(name) }
+  //   extra     { runningModel, onRestart, version, onRepo, onAction(name) }
+  //   onReset   set when a program has its own value for this row (Actions): draws the reset button
+  import { tick } from 'svelte';
+  import { iconSvg } from '$shared/design/icons.js';
   import Toggle from '$shared/controls/Toggle.svelte';
   import Slider from '$shared/controls/Slider.svelte';
   import Select from './Select.svelte';
   import Bindings from './Bindings.svelte';
   import PanBinding from './PanBinding.svelte';
   import '$shared/controls/bindings.css';
-  import AppList from './AppList.svelte';
   import EngineRow from './EngineRow.svelte';
   import ThemePicker from '$shared/prefs/ThemePicker.svelte';
-  import ProfilePicker from '../prefs/ProfilePicker.svelte';
   import About from '$shared/controls/About.svelte';
-  let { row, value = undefined, values = {}, onChange = () => {}, onSet = () => {}, live = () => {}, extra = {}, disabled = false, tab = '' } = $props();
+  let { row, value = undefined, values = {}, onChange = () => {}, onSet = () => {}, live = () => {}, extra = {}, disabled = false, tab = '', onReset = undefined } = $props();
 
   // Ids so every control is named by its row: label (and the live value for value-bearing ones).
   const rid = $derived('row-' + String(row.key).replace(/[^A-Za-z0-9_-]/g, ''));
   const labelId = $derived(row.label ? rid + '-l' : undefined);
   const descId = $derived(row.desc ? rid + '-d' : undefined);
   const valueId = $derived(rid + '-v');
+  // The reset button leaves with the own value, so the focus moves to the row's control.
+  let ctl = $state();
+  async function reset() {
+    onReset();
+    await tick();
+    ctl?.querySelector('button, input, select, [tabindex="0"]')?.focus();
+  }
   const withValue = $derived([labelId, valueId].filter(Boolean).join(' '));
 </script>
 
@@ -40,7 +47,11 @@
       {#if row.label}<div class="lrow"><div class="label" id={labelId}>{row.label}</div>{#if row.tag}<span class="tag">{row.tag}</span>{/if}{#if tab}<span class="tab">{tab}</span>{/if}</div>{/if}
       {#if row.desc}<div class="desc" id={descId}>{row.desc}</div>{/if}
     </div>
-    <div class="ctl">
+    <div class="ctl" bind:this={ctl}>
+      {#if onReset}
+        <button type="button" class="rst" title="Use the normal setting" aria-label={'Reset ' + row.label + ' to the normal setting'}
+                onclick={reset}>{@html iconSvg('reset', 16)}</button>
+      {/if}
       {#if row.type === 'toggle'}
         <Toggle {value} {disabled} onChange={onChange} labelledby={labelId} describedby={descId} />
       {:else if row.type === 'slider'}
@@ -67,14 +78,9 @@
           <Toggle value={values[row.onKey] ?? 1} {disabled} onChange={(v) => onSet(row.onKey, v)}
                   labelledby={labelId} describedby={descId} />
         {/if}
-      {:else if row.type === 'applist'}
-        <AppList {value} title={row.label} {disabled} onChange={onChange}
-                 labelledby={withValue} describedby={descId} {valueId} pick={extra.pick} />
       {:else if row.type === 'palette'}
         <ThemePicker value={value ?? 'grey'} onChange={onChange}
                      labelledby={labelId} describedby={descId} />
-      {:else if row.type === 'profiles'}
-        <ProfilePicker {...(extra.profiles ?? {})} {disabled} labelledby={labelId} describedby={descId} />
       {:else if row.type === 'button'}
         <button type="button" class="chip" {disabled} id={valueId}
                 aria-labelledby={withValue} aria-describedby={descId}
@@ -104,6 +110,8 @@
     .row .ctl :global(.sl) { width: 100%; }
     .row .ctl :global(.sl input) { flex: 1 1 120px; width: auto; }
   }
+  .rst { width: 28px; height: 28px; display: grid; place-items: center; flex: none; margin-right: 4px; border-radius: var(--srad); color: var(--fill); }
+  .rst:hover { background: var(--hover); }
   .chip { height: 28px; padding: 0 12px; border-radius: var(--srad); background: var(--chip);
           border: 1px solid var(--chipb); color: var(--fg); font: 13px var(--s); }
   .chip:hover:not(:disabled) { border-color: var(--outline); }

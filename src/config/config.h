@@ -41,7 +41,7 @@ struct Config {
     // four zoom button slots (zoomInButton, zoomInButton2, zoomOutButton, zoomOutButton2 + their
     // Mods). One wheel notch zooms one step; the notch is swallowed only with the mods held.
     // zoomWheelMods above is the LEGACY form: MigrateWheelMods moves it into free slots once.
-    // Extra-key switches (#318, per profile, default 1). 0 = the key is not bound, not swallowed and
+    // Extra-key switches (#318, default 1). 0 = the key is not bound, not swallowed and
     // not registered with RegisterHotKey; the binding itself stays in the ini (the UI shows it dimmed).
     // ParseConfig zeroes the matching *Vk/*Mods fields when a switch is 0, so every consumer is gated.
     int    panKeysOn        = 1;     // the four keyboard pan binds
@@ -112,7 +112,7 @@ struct Config {
     // the compositor with zero app presents, the only path that stays smooth while a heavy game
     // renders. "render" = the DXGI capture + D3D11 overlay. Missing or unknown values, including
     // the retired "hybrid" (Auto, removed as an option in #508) and "magnify", fall back to
-    // "transform" (the UI schema, the tray dropdown and new-profile seeding agree - keep them in
+    // "transform" (the UI schema, and the tray dropdown agree - keep them in
     // sync). Applied live (engine_pick.h).
     std::string model = "transform";
     // DORMANT since #508 (Auto removed; read by the hybrid pick only, kept until that code goes).
@@ -147,18 +147,20 @@ struct Config {
     // over the affected app removes the stall completely; the cost is that the app then also sees
     // the zoom key (which was ALREADY true for raw-input games, where swallowing never worked).
     //
-    // Empty by default, so out of the box the hook stays installed and keys are swallowed
+    // Off by default, so out of the box the hook stays installed and keys are swallowed
     // everywhere, exactly as before. Named apps only (no blanket "all games" switch): the trade is
     // per app, and applying it to everything fullscreen would silently stop swallowing in apps the
-    // user never considered. Exe names, comma-separated, case-insensitive, matched whenever one is
-    // foreground - fullscreen or windowed, since the user named it explicitly.
-    std::string noSwallowApps = "";
-    // lockApps (issue #221, hot): exe names whose sessions run the LOCKED regime outright while
-    // they are foreground - raw-mickey panning from the first tick, detector bypassed. The
-    // deterministic answer for pointer-warping mouselook games (DOOM The Dark Ages) where any
-    // detection heuristic still lets a moment of recentering through. Comma-separated,
-    // case-insensitive, exact exe name match (IsExeInList), same shape as noSwallowApps.
-    std::string lockApps = "";
+    // user never considered.
+    int appShareKeys = 0;   // 1 = the hook is suspended; set by an Actions rule while its program is in front
+    // appMouseLocked (issue #221, hot): 1 = the session runs the LOCKED regime outright, raw-mickey
+    // panning from the first tick, detector bypassed. The deterministic answer for pointer-warping
+    // mouselook games (DOOM The Dark Ages) where any detection heuristic still lets a moment of
+    // recentering through. Set by an Actions rule while its program is in front.
+    int appMouseLocked = 0;
+    // appAnchor: 1 = Anchor to centre is switched on while the rule applies; its hotkey still toggles it.
+    int appAnchor = 0;
+    // Per-program settings (src/config/actions.h), one value holding every rule.
+    std::string actions = "";
     // Transform-model-only knobs (ignored by the other models):
     int fastPan     = 1;  // 1 = pan via the private SetMagnificationDesktopMagnification channel
                           //     (sub-pixel); falls back to the public API automatically if unavailable.
@@ -379,7 +381,7 @@ struct Config {
     int warpLock = 0;     // game lock handling for pointer-WARPING mouselook engines (issue
                           //     #221; DOOM The Dark Ages field-traced: the game recenters the
                           //     pointer every frame, defeating both classic lock tells, so the
-                          //     lens snaps back instead of panning). The lockApps LIST is the
+                          //     lens snaps back instead of panning). An Actions rule is the
                           //     feature: listed exes run their sessions locked outright, and an
                           //     empty list means off, no separate off switch needed (owner decision).
                           //     0 (default) = selected apps only; everywhere else is untouched
@@ -560,8 +562,7 @@ bool IsExeInList(const std::string& exeName, const std::string& list);
 // settings app and the tray own those keys and the core never consumes them, yet every write
 // hot-reloads the core - and the reload resets the ZoomController, so toggling the app theme or
 // editing the tray layout while zoomed collapsed the zoom to 1x (field report). The core compares this stripped form across reloads and skips
-// the reload when nothing it consumes changed. 'profile' stays IN: the core mirrors setConfig
-// into the active profile, so a profile change must still reload.
+// the reload when nothing it consumes changed.
 std::string StripUiOnlyKeys(const std::string& iniText);
 // The built-in Settings/tray palette ids (#318), in picker order. uiPalette is a global UI-only ini
 // key (never read by the core's zoom code); NormalizeUiPalette maps anything unknown or empty to
@@ -597,7 +598,7 @@ int EffectiveGpuPriority(const Config& c);
 //   1. While an MPO restart is PENDING (registry != boot state), the running mode is whatever
 //      matches the BOOT state - the pre-change look holds, so flipping the toggle changes
 //      nothing on screen until the restart lands. Boot MPO on -> smooth; boot MPO off -> crisp.
-//   2. Steady state runs the ini value, except crisp on an MPO-enabled boot (profile switches,
+//   2. Steady state runs the ini value, except crisp on an MPO-enabled boot (Actions rules,
 //      hand edits - no registry change staged) which runs smooth, the safe path.
 // The ini always keeps the user's intent. A deliberate steady smooth+MPO-off config (legacy
 // setups) is untouched by rule 1 because nothing is pending. Applied at EVERY config load.

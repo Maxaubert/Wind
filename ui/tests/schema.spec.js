@@ -7,8 +7,9 @@ import { groups, allRows, groupRows, bindKeys } from '../src/settings-schema.js'
 // Row keys of the #303 schema. Every one must still appear exactly once after #318, except the
 // REMOVED rows: the scroll-wheel row (the wheel is a Zoom in / Zoom out binding now), "Never use
 // Render for" (renderExclude stays in the ini and the core, not in Settings) and the per-window
-// engine rows, which only applied to the removed Auto engine (#508).
-const REMOVED = ['__zoomWheel', 'renderExclude', 'engineGame', 'engineAcrylic', 'engineDesktop', 'engineOther'];
+// engine rows, which only applied to the removed Auto engine (#508). The two app lists are switches on a
+// program's Actions page now.
+const REMOVED = ['__zoomWheel', 'renderExclude', 'engineGame', 'engineAcrylic', 'engineDesktop', 'engineOther', 'noSwallowApps', 'lockApps'];
 const OLD_KEYS = [
   '__zoomIn', '__zoomOut', '__zoomWheel', '__pan',  // was four rows (Pan left/right/up/down); their ini keys live in OLD_BIND_KEYS
   'noSwallowApps', 'maxLevel', 'zoomInSpeed', 'zoomOutSpeed', 'panSpeed', 'smoothZoomAccel',
@@ -25,11 +26,11 @@ const OLD_BIND_KEYS = [
   'hideCursorVk', 'hideCursorMods', 'cursorLockVk', 'cursorLockMods',
   'fixedViewVk', 'fixedViewMods',   // anchor to centre (#512), added after the regroup
 ];
-const NEW_KEYS = ['renderScaling', 'txNativeCursor', 'uiPalette', '__profiles', '__diagnostics', '__openIni', 'trayPerf', 'trayPinned', 'showAdvanced', 'trackJava', 'wheelZoomSpeed', 'colorSatPct', '__fixedView'];
+const NEW_KEYS = ['renderScaling', 'txNativeCursor', 'uiPalette', '__addProgram', '__diagnostics', '__openIni', 'trayPerf', 'trayPinned', 'showAdvanced', 'trackJava', 'wheelZoomSpeed', 'colorSatPct', '__fixedView', '__checkUpdate'];
 
 test('group ids, order and shape follow the spec', () => {
-  expect(groups.map((g) => g.id)).toEqual(['hotkeys', 'zoom', 'view', 'prefs', 'tray', 'about']);
-  expect(groups.filter((g) => g.bottom).map((g) => g.id)).toEqual(['prefs', 'tray', 'about']);   // below the divider
+  expect(groups.map((g) => g.id)).toEqual(['hotkeys', 'zoom', 'view', 'actions', 'tray', 'prefs', 'about']);
+  expect(groups.filter((g) => g.bottom).map((g) => g.id)).toEqual(['actions', 'tray', 'prefs', 'about']);   // below the divider
   for (const g of groups) {
     expect(typeof g.label).toBe('string');
     expect(typeof g.icon).toBe('string');
@@ -61,7 +62,7 @@ test('a captioned section has two or more rows, and the advanced rows are the on
     if (base.length) expect(base.length, g.id + ' / ' + c.caption + ' (advanced off)').toBeGreaterThanOrEqual(2);
   }
   expect(allRows.filter((r) => r.adv).map((r) => r.key).sort()).toEqual(
-    ['lockApps', 'noSwallowApps', 'smoothZoomAccel', 'smoothZoomRamp'].sort());
+    ['smoothZoomAccel', 'smoothZoomRamp'].sort());
   // Troubleshooting is never advanced, and the extra keys carry their switch key.
   for (const k of ['diagnostics', '__diagnostics', '__openIni']) expect(allRows.find((r) => r.key === k).adv).toBeUndefined();
   expect(Object.fromEntries(allRows.filter((r) => r.onKey).map((r) => [r.key, r.onKey]))).toEqual(
@@ -80,7 +81,6 @@ test('copy follows the ia07 table, with no em-dash and no old names', () => {
   expect(label('smoothZoomAccel')).toBe('Soft start');
   expect(label('smoothZoomRamp')).toBe('Soft start length');
   expect(label('model')).toBe('Engine');
-  expect(label('noSwallowApps')).toBe('Share zoom keys with these apps');
   expect(label('diagnostics')).toBe('Frame time logging');
   expect(label('showAdvanced')).toBe('Show advanced settings');
   for (const r of allRows) expect(JSON.stringify([r.label, r.desc]), r.key).not.toMatch(/flyout|\u2014/);
@@ -98,7 +98,6 @@ test('rows land in the groups the spec names', () => {
   expect(where('zoomEaseOutMs')).toBe('zoom');
   expect(where('model')).toBe('zoom');
   expect(where('__zoomIn')).toBe('hotkeys');
-  expect(where('noSwallowApps')).toBe('hotkeys');
   expect(where('__pan')).toBe('hotkeys');
   expect(where('__hideCursor')).toBe('hotkeys');
   expect(where('__cursorLock')).toBe('hotkeys');
@@ -107,10 +106,9 @@ test('rows land in the groups the spec names', () => {
   expect(where('mouseAlign')).toBe('view');
   expect(where('txSamplingMode')).toBe('zoom');
   expect(where('renderScaling')).toBe('zoom');
-  expect(where('lockApps')).toBe('view');
   expect(where('trackAlign')).toBe('view');
   expect(where('colorDimPct')).toBe('prefs');
-  expect(where('__profiles')).toBe('prefs');
+  expect(where('__addProgram')).toBe('actions');
   expect(where('showAdvanced')).toBe('prefs');
   expect(where('diagnostics')).toBe('prefs');
   expect(where('__about')).toBe('about');
@@ -172,7 +170,7 @@ test('toggle and select drive their row value', async ({ page }) => {
   await expect(ctl(page, 'trackAlign').locator('select')).toHaveValue('1');
 });
 
-test('engine row offers Restart Wind; the share-keys app list manages apps', async ({ page }) => {
+test('engine row offers Restart Wind', async ({ page }) => {
   await page.goto('/controls.html?group=zoom');
   await expect(page.getByRole('button', { name: 'Restart Wind' })).toHaveCount(0);
   await ctl(page, 'model').locator('select').selectOption('render');
@@ -180,18 +178,6 @@ test('engine row offers Restart Wind; the share-keys app list manages apps', asy
   await page.getByRole('button', { name: 'Restart Wind' }).click();
   await ctl(page, 'model').locator('select').selectOption('transform');
   await expect(page.getByRole('button', { name: 'Restart Wind' })).toHaveCount(0);
-  await page.goto('/controls.html?group=hotkeys');
-  const apps = ctl(page, 'noSwallowApps');
-  await expect(apps.locator('.sum')).toHaveText('netflix.exe');
-  await apps.getByRole('button', { name: /Manage/ }).click();
-  await page.getByRole('button', { name: 'Add program...' }).click();
-  await expect(apps.locator('.sum')).toHaveText('2 apps');
-  await page.getByRole('button', { name: 'Remove netflix.exe' }).click();
-  await expect(apps.locator('.sum')).toHaveText('RDR2.exe');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  const calls = await page.evaluate(() => window.__calls);
-  expect(calls).toContainEqual(['noSwallowApps', 'netflix.exe,RDR2.exe']);
 });
 
 test('zoom page: transform scaling select; hotkeys page: inspect box and its switch', async ({ page }) => {
@@ -207,20 +193,13 @@ test('zoom page: transform scaling select; hotkeys page: inspect box and its swi
   await expect(ins.locator('.kwrap')).toHaveClass(/off/);   // the binding dims, it is not lost
 });
 
-test('preferences page: theme, profiles and file buttons', async ({ page }) => {
+test('preferences page: theme and file buttons', async ({ page }) => {
   await page.goto('/controls.html?group=prefs');
   await ctl(page, '__diagnostics').getByRole('button', { name: 'Export' }).click();
   await ctl(page, '__openIni').getByRole('button', { name: 'Open' }).click();
   await ctl(page, 'uiPalette').getByRole('radio', { name: 'Ember' }).click();
-  const prof = ctl(page, '__profiles');
-  await prof.getByRole('button', { name: /^Profile:/ }).click();
-  await prof.getByRole('option', { name: 'Default' }).click();
-  await prof.getByRole('button', { name: 'New' }).click();
-  await prof.getByRole('button', { name: /^Profile:/ }).click();
-  await prof.getByRole('button', { name: 'Delete profile Gaming' }).click();
   expect(await page.evaluate(() => window.__calls)).toEqual([
     ['action', 'exportDiagnostics'], ['action', 'openIni'], ['uiPalette', 'ember'],
-    ['switch', 'Default'], 'new', ['delete', 'Gaming'],
   ]);
 });
 
