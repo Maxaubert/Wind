@@ -7,6 +7,8 @@
 // the startup check (openUpdate in the injected state) and a pushed showUpdate show the panel at once.
 import { test, expect } from '@playwright/test';
 import { mockHost, open, go, row, sent } from './mock.js';
+import { readFileSync } from 'node:fs';
+const BUILT = readFileSync(new URL('../../VERSION', import.meta.url), 'utf8').trim();
 
 const AVAILABLE = { status: 'available', version: '0.10.0', sizeMb: 2, notes: [
   { kind: 'new', text: 'Wind tells you when there is a new version.' },
@@ -36,7 +38,7 @@ test('a newer release: What is new with its kinds counted, Download opens the re
   await expect(dlg.locator('.sub').first()).toHaveText('Wind tells you when there is a new version.');
   await expect(dlg.locator('.tag')).toHaveText(['1 new', '1 faster', '1 fixed']);
   await expect(dlg.locator('.notes li')).toHaveCount(3);
-  await expect(dlg).toContainText('From 0.9.3');
+  await expect(dlg).toContainText(`From ${BUILT}`);   // the build's own version (mac/VERSION)
   await expect(dlg).toContainText('Wind-mac-0.10.0.zip');
   await expect(dlg.getByRole('button', { name: 'Install' })).toHaveCount(0);   // never installs by itself
   await dlg.getByRole('button', { name: 'Download' }).click();
