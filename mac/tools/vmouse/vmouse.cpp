@@ -3,7 +3,7 @@
 // vmouse: real HID pointer motion through Karabiner's virtual HID device (test harness for Wind).
 // Run as root. Reads stdin lines: "move <dx> <dy> <count> <interval_ms>", "wheel <notches> <count> <interval_ms>",
 // "type <text> [ms]" (a-z, 0-9, _ = space, < = backspace, > = tab, ^ = escape), "button <n> down|up", "ctrl down|up",
-// "mod opt|shift|cmd down|up", "quit".
+// "mod opt|shift|cmd down|up", "key <hid usage, hex> down|up" (hold any key, e.g. 68 = F13), "quit".
 #include <atomic>
 #include <iostream>
 #include <sstream>
@@ -109,6 +109,12 @@ int main() {
         client->async_post_report(report);
         std::this_thread::sleep_for(std::chrono::milliseconds(ms));
       }
+    } else if (cmd == "key") {
+      // key <usage hex> down|up: hold or release one key (Secure Input tests hold F13 = 0x68)
+      std::string hex, st; in >> hex >> st;
+      uint16_t u = static_cast<uint16_t>(std::stoul(hex, nullptr, 16));
+      if (st == "down") held.keys.insert(u); else held.keys.erase(u);
+      client->async_post_report(held);
     } else if (cmd == "button") {
       int b = 1; std::string st; in >> b >> st;
       if (st == "down") report.buttons.insert(b); else report.buttons.erase(b);

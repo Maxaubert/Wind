@@ -207,6 +207,12 @@ followed by its own switch.
 - The tick sleeps after 30 idle ticks while zoomed. Mouse moves, binds, the wheel, buttons and
   caret events wake it.
 - A tap timeout stops held actions but keeps swallowing their repeats and ups (`InputRouter.stopAll`).
+- Secure Input (a focused password field: Bitwarden's unlock window, Terminal's Secure Keyboard Entry)
+  hides every key from Wind: the tap, IOHIDManager values and `CGEventSource.keyState` all read nothing
+  (measured with real HID, 2026-12-21). A bound key held as it turns on never sends its up, so each tick
+  that a key is held checks `IsSecureEventInputEnabled()` and ends key actions (`InputRouter.releaseKeys`,
+  not orphaned, so the next press works). Mouse buttons still arrive: bind zoom to a mouse button (not a
+  Karabiner key) to zoom inside password fields. Test: `scripts/e2e_secure.py`.
 - A trackpad gesture is zoom or scroll as decided when it begins, momentum included. Releasing the keys
   mid-gesture keeps it a zoom; pressing them mid-gesture turns it into one from there (owner 2026-11-22: a
   swipe begun a moment before the key did nothing until the fingers lifted), and its end still goes to the app.
