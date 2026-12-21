@@ -19,6 +19,7 @@ Var PlainAutostart  ; the setup page's checkbox
 ; PRE for every MUI page that belongs to plain mode only: skip it when the picture runs.
 Function windPlainOnly
   ${If} $Plain <> 1
+  ${OrIf} $Update = 1
     Abort
   ${EndIf}
 FunctionEnd
@@ -29,6 +30,7 @@ FunctionEnd
 Function windPlainSetupCreate
   ${If} ${Silent}
   ${OrIf} $Plain <> 1
+  ${OrIf} $Update = 1
     Abort
   ${EndIf}
   !insertmacro MUI_HEADER_TEXT "Where Wind goes" "Wind installs to Program Files."

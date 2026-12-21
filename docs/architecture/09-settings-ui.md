@@ -180,10 +180,32 @@ GitHub's `releases/latest`, a pure parser with tests in `tests/test_update_check
 - Check for updates on the About page posts `checkUpdate`; a worker answers `updateInfo` with status
   `available` (version, sizeMb, notes), `none`, `error` or `test`.
 
-The page (`ui/src/update/`) shows a teal pill at the bottom of the sidebar and the What's new panel. A real
-update offers Download: `openRelease` with the version, and the host opens the release page built from that
-number only. Wind does not install updates itself yet. `updateTest=1` (a UI-only key, never written by Wind
-or Setup) answers `test`: a pretend update with a pretend install, progress and Restart, for trying the look.
+The page (`ui/src/update/`) shows a teal pill at the bottom of the sidebar and the What's new panel.
+
+Installing an update (#655, 0.35.0). `updateInfo` carries `canInstall` when the release's own installer
+(`Wind-Setup-x64-<tag without v>.exe`) has a size, a SHA-256 `digest` and exactly the expected download link
+(`wind::CanInstall`, tested). Then:
+- Download posts `downloadUpdate`. A worker fetches the release answer again (a push to main refreshes the
+  installer under the same version, so a digest is never cached), downloads to `<ini folder>\update\` through
+  a `.part` file, and answers `updateProgress {got,total}` about ten times a second, then `updateReady` or
+  `updateFailed {reason}` (`net`, `mismatch`, `disk`, `cancelled`, `none`, `manual`). `cancelDownload` stops it.
+  Size and SHA-256 must match before the file gets its name (`src/platform/update_install.*`).
+- Restart to update posts `installUpdate`. A worker opens the file read-only with read-only sharing, hashes it
+  from that handle, writes `update.pending` (the version) and session.keep, and runs it elevated with
+  `/UPDATE` (`ShellExecuteEx runas`). It answers `updateInstall {result}`: `started`, `refused` (the admin
+  prompt said No; pending and session.keep are removed again), `mismatch` or `failed`.
+- Setup in update mode shows only its copy screen, keeps the autostart choice, and starts Wind at the end
+  (or, when it stops, the Wind that is there). The next WindTray reads and removes `update.pending`
+  (`wind::PendingOutcome`): the same version as its own starts `WindConfig --updated` (the panel shows
+  Updated with this version's notes, from `checkUpdate {after:"updated"}`), another starts
+  `--update-failed <version>`. `openUpdate` in the session is then `updated` or `failed:<version>`.
+- Without `canInstall`, Download sends `openRelease`, and the host opens the release page built from the
+  version number only.
+
+`updateTest=1` (a UI-only key, never written by Wind or Setup) answers `test`: a pretend update whose
+download plays in the page; Restart to update only restarts Wind. A dev build (`WIND_DEV=1 build.bat ...`)
+reads `update.feed.json` next to the ini in place of GitHub and may install alpha releases, for testing an
+update end to end.
 
 ## Tray menu page
 

@@ -17,7 +17,7 @@
   import Sidebar from '$shared/shell/Sidebar.svelte';
   import UpdateButton from './update/UpdateButton.svelte';
   import UpdatePanel from './update/UpdatePanel.svelte';
-  import { update, check as checkUpdate, listen as listenUpdate } from './update/update.svelte.js';
+  import { update, check as checkUpdate, listen as listenUpdate, afterUpdate } from './update/update.svelte.js';
   import ScrollChip from '$shared/shell/ScrollChip.svelte';
   import Banner from '$shared/shell/Banner.svelte';
   import Card from '$shared/shell/Card.svelte';
@@ -74,8 +74,14 @@
       const i = now.findIndex((r) => r.when === was.when && r.exe.toLowerCase() === was.exe.toLowerCase());
       if (i !== openRule) openRule = i;
     }
-    // Opened by the startup check (WindTray, --update): show the update panel at once.
-    if (s.openUpdate && !loaded) checkUpdate(true);
+    // Opened by WindTray: its startup check (--update) shows the update panel at once; after a restart
+    // to update (--updated, --update-failed <version>) the panel says how it went.
+    if (s.openUpdate && !loaded) {
+      const o = String(s.openUpdate);
+      if (o === 'updated') afterUpdate(true);
+      else if (o.startsWith('failed:')) afterUpdate(false, o.slice(7));
+      else checkUpdate(true);
+    }
     // The host reports the engine Wind really runs; the ini only says what it will run next start.
     if (!runningModel) runningModel = s.runningModel || String(v.model);
     loaded = true;

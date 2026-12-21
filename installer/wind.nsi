@@ -217,7 +217,13 @@ Section "Wind" SEC_WIND
   ; The done screen is walked to by autoclose: the Next button it would otherwise wait for has
   ; been hidden since .onGUIInit. Plain mode keeps its Next button and its log, so it stops
   ; here and waits for the user, like any stock installer.
-  ${If} $Plain <> 1
+  ; An update (/UPDATE) has no done screen: Wind starts again from here, and Setup closes.
+  ${If} $Update = 1
+    ${If} $RunAfter == 1
+      !insertmacro WIND_LAUNCH_DEELEVATED
+    ${EndIf}
+    SetAutoClose true
+  ${ElseIf} $Plain <> 1
     SetAutoClose true
     ; That walk is a page swap no click started, so freeze here as a click would (issue #263);
     ; the done screen thaws after its first frame. Last, so a failure above never leaves it on.
@@ -226,6 +232,15 @@ Section "Wind" SEC_WIND
     ${EndIf}
   ${EndIf}
 SectionEnd
+
+; An update that stopped (another user's Wind would not close, a file could not be written): start
+; the Wind that is there again, so the user is not left without a magnifier. WindTray then finds the
+; old version and Settings says the update did not install.
+Function .onInstFailed
+  ${If} $Update = 1
+    !insertmacro WIND_LAUNCH_DEELEVATED
+  ${EndIf}
+FunctionEnd
 
 Section "Uninstall"
   !insertmacro WIND_QUIT_RUNNING
@@ -299,6 +314,20 @@ Function .onInit
   StrCpy $Accepted 0
   ; which page set runs: the picture, or the accessible stock pages (kit.nsh)
   !insertmacro WIND_PICK_PLAIN
+  ; /UPDATE: Wind's "Restart to update". Autostart stays as the user has it, not the default.
+  StrCpy $Update 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Update 1
+    ClearErrors
+    ReadRegStr $1 HKLM "${RUN_KEY}" "${RUN_VALUE}"
+    ${If} ${Errors}
+    ${OrIf} $1 == ""
+      StrCpy $WantAutostart 0
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit

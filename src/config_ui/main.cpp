@@ -31,6 +31,9 @@
 #include <vector>
 #include <winioctl.h>
 #include "update_check.h"
+#include "update_install.h"
+#include <atomic>
+#include <mutex>
 #include "version.h"
 #include "resource.h"
 #pragma comment(lib, "shlwapi.lib")
@@ -61,7 +64,10 @@ static const UINT WM_APP_FOCUS_PAGE = WM_APP + 0x33;
 // SHOW_UPDATE: a second launch with --update (from the tray's startup check) asks this window to show it.
 static const UINT WM_APP_UPDATE_DONE = WM_APP + 0x34;
 static const UINT WM_APP_SHOW_UPDATE = WM_APP + 0x35;
-static bool g_openUpdate = false;   // launched with --update: the page opens the update panel
+// How Settings was asked to open the update panel: "" (not), "check" (--update, the startup check),
+// "updated" (--updated) or "failed:<version>" (--update-failed <version>), both after a restart to
+// update (WindTray reads update.pending). Used once, by the first page load.
+static std::string g_openUpdate;
 static bool g_exporting = false;                       // a diagnostics export is running (UI thread only)
 static void CreateWebView(HWND hwnd);
 static HWND g_hwnd = nullptr;
@@ -122,9 +128,9 @@ static std::string SessionPayload(const std::string& live) {
         if (running != "render" && running != "transform" && running != "live") running.clear();
     }
     // --update is used once: a recovered or reloaded page must not open the update panel again.
-    const bool openUpdate = g_openUpdate;
-    g_openUpdate = false;
-    return std::string(openUpdate ? "\"openUpdate\":true," : "") + "\"values\":" + JsonObjectOf(wind::ReadIniValues(live)) +
+    const std::string openUpdate = g_openUpdate;
+    g_openUpdate.clear();
+    return (openUpdate.empty() ? std::string() : "\"openUpdate\":\"" + openUpdate + "\",") + "\"values\":" + JsonObjectOf(wind::ReadIniValues(live)) +
            (running.empty() ? std::string() : ",\"runningModel\":\"" + running + "\"");
 }
 static std::string UiPaletteOf(const std::string& live) {
@@ -188,23 +194,108 @@ static void PostConfig(ICoreWebView2* wv) {
 }
 // Diagnostics export (flush, copy every log and minidump, zip through PowerShell) takes seconds and
 // up to ~31 s worst case, so it runs on a worker thread; the window thread gets the result by message.
+// Alpha releases may be installed only by a dev build (build.bat with WIND_DEV=1), for testing.
+#ifdef WIND_DEV
+static const bool kAllowAlpha = true;
+#else
+static const bool kAllowAlpha = false;
+#endif
+// Hands a message for the page to the window thread (any thread).
+static void PostToPage(const std::string& msg) {
+    auto* out = new std::string(msg);
+    if (!g_hwnd || !PostMessageW(g_hwnd, WM_APP_UPDATE_DONE, 0, reinterpret_cast<LPARAM>(out))) delete out;
+}
 // Check for updates: GitHub's newest release against this build, off the UI thread. updateTest=1 in the
-// ini answers "test", and the page then shows a pretend update.
-static DWORD WINAPI UpdateCheckThread(LPVOID) {
+// ini answers "test", and the page then shows a pretend update. After a restart to update (`param` set)
+// the answer is "updated", with the notes when the newest release is this build.
+static DWORD WINAPI UpdateCheckThread(LPVOID param) {
+    const bool afterUpdate = param != nullptr;
     std::string ini, msg;
-    if (wind::ReadLiveIni(IniPath(), ini) && wind::ReadIniValues(ini)["updateTest"] == "1") {
+    if (!afterUpdate && wind::ReadLiveIni(IniPath(), ini) && wind::ReadIniValues(ini)["updateTest"] == "1") {
         msg = wind::UpdateInfoJson("test", WIND_VERSION_STR);
     } else {
         std::string json;
-        if (!wind::FetchLatestRelease(json)) msg = wind::UpdateInfoJson("error", WIND_VERSION_STR);
-        else {
-            const wind::ReleaseInfo r = wind::ParseLatestRelease(json);
-            msg = wind::IsNewerVersion(r.version, WIND_VERSION_STR) ? wind::UpdateInfoJson("available", WIND_VERSION_STR, &r)
-                                                                    : wind::UpdateInfoJson("none", WIND_VERSION_STR);
+        const bool got = wind::FetchLatestRelease(json);
+        const wind::ReleaseInfo r = got ? wind::ParseLatestRelease(json) : wind::ReleaseInfo{};
+        if (afterUpdate) {
+            msg = r.version == WIND_VERSION_STR ? wind::UpdateInfoJson("updated", WIND_VERSION_STR, &r)
+                                                : wind::UpdateInfoJson("updated", WIND_VERSION_STR);
+        } else if (!got) {
+            msg = wind::UpdateInfoJson("error", WIND_VERSION_STR);
+        } else {
+            msg = wind::IsNewerVersion(r.version, WIND_VERSION_STR)
+                      ? wind::UpdateInfoJson("available", WIND_VERSION_STR, &r, wind::CanInstall(r, kAllowAlpha))
+                      : wind::UpdateInfoJson("none", WIND_VERSION_STR);
         }
     }
-    auto* out = new std::string(msg);
-    if (!g_hwnd || !PostMessageW(g_hwnd, WM_APP_UPDATE_DONE, 0, reinterpret_cast<LPARAM>(out))) delete out;
+    PostToPage(msg);
+    return 0;
+}
+
+// Updating from inside Wind (#655). One download at a time; Cancel sets g_dlCancel. The installer that
+// finished and matched is remembered (g_ready*) for Restart to update. The release answer is fetched
+// again for every download, because a push to main refreshes the installer under the same version.
+static std::atomic<bool> g_dlBusy{ false }, g_dlCancel{ false }, g_installBusy{ false };
+static std::mutex g_readyLock;
+static std::wstring g_readyPath;
+static std::string g_readySha, g_readyVersion;
+static DWORD WINAPI DownloadUpdateThread(LPVOID) {
+    std::string json, fail;
+    wind::ReleaseInfo r;
+    if (!wind::FetchLatestRelease(json)) fail = "net";
+    else {
+        r = wind::ParseLatestRelease(json);
+        if (!wind::IsNewerVersion(r.version, WIND_VERSION_STR)) fail = "none";
+        else if (!wind::CanInstall(r, kAllowAlpha)) fail = "manual";
+    }
+    if (fail.empty()) {
+        const std::wstring dest = wind::InstallerPathFor(r.tag);
+        ULONGLONG last = 0;
+        const auto res = wind::DownloadInstaller(r, kAllowAlpha, dest, g_dlCancel, [&](long long got, long long total) {
+            const ULONGLONG now = GetTickCount64();
+            if (got != total && now - last < 100) return;   // about ten times a second is enough for the bar
+            last = now;
+            PostToPage("{\"type\":\"updateProgress\",\"got\":" + std::to_string(got) + ",\"total\":" + std::to_string(total) + "}");
+        });
+        switch (res) {
+            case wind::DownloadResult::Ok: {
+                std::lock_guard<std::mutex> lk(g_readyLock);
+                g_readyPath = dest; g_readySha = r.installerSha256; g_readyVersion = r.version;
+                break;
+            }
+            case wind::DownloadResult::Cancelled: fail = "cancelled"; break;
+            case wind::DownloadResult::NetError: fail = "net"; break;
+            case wind::DownloadResult::Mismatch: fail = "mismatch"; break;
+            case wind::DownloadResult::DiskError: fail = "disk"; break;
+        }
+        wind::Log(wind::LogLevel::Info, "config", "update download %s: %s", r.version.c_str(), fail.empty() ? "ready" : fail.c_str());
+    }
+    PostToPage(fail.empty() ? "{\"type\":\"updateReady\",\"version\":\"" + r.version + "\"}"
+                            : "{\"type\":\"updateFailed\",\"reason\":\"" + fail + "\"}");
+    g_dlBusy = false;
+    return 0;
+}
+// Restart to update: run the checked installer with /UPDATE. The admin prompt blocks ShellExecuteEx,
+// so this runs off the UI thread. Setup then closes Wind and Settings and starts Wind again;
+// session.keep keeps the screen colour across that restart, as for Wind's own restarts.
+static DWORD WINAPI InstallUpdateThread(LPVOID) {
+    std::wstring path; std::string sha, version;
+    {
+        std::lock_guard<std::mutex> lk(g_readyLock);
+        path = g_readyPath; sha = g_readySha; version = g_readyVersion;
+    }
+    std::string result = "failed";
+    if (!path.empty()) {
+        wind::WriteSessionKeep();
+        const auto res = wind::StartInstaller(path, sha, version);
+        result = res == wind::LaunchResult::Started ? "started" : res == wind::LaunchResult::Refused ? "refused"
+               : res == wind::LaunchResult::Mismatch ? "mismatch" : "failed";
+        if (res != wind::LaunchResult::Started) wind::ClearSessionKeep();
+        if (res == wind::LaunchResult::Mismatch) { std::lock_guard<std::mutex> lk(g_readyLock); g_readyPath.clear(); }
+        wind::Log(wind::LogLevel::Info, "config", "update install %s: %s", version.c_str(), result.c_str());
+    }
+    PostToPage("{\"type\":\"updateInstall\",\"result\":\"" + result + "\"}");
+    g_installBusy = false;
     return 0;
 }
 static DWORD WINAPI ExportDiagnosticsThread(LPVOID) {
@@ -402,7 +493,22 @@ static void HandleWebMessage(ICoreWebView2* wv, const std::wstring& jsonW) {
         const std::string url = wind::ReleasePageUrl(JsonField(j, "version"));
         if (!url.empty()) ShellExecuteW(nullptr, L"open", Widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (type == "checkUpdate") {
-        if (HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, nullptr, 0, nullptr)) CloseHandle(t);
+        // after:"updated": the first page after a restart to update asks for this build's notes.
+        LPVOID after = JsonField(j, "after") == "updated" ? reinterpret_cast<LPVOID>(1) : nullptr;
+        if (HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, after, 0, nullptr)) CloseHandle(t);
+    } else if (type == "downloadUpdate") {
+        if (!g_dlBusy.exchange(true)) {
+            g_dlCancel = false;
+            if (HANDLE t = CreateThread(nullptr, 0, DownloadUpdateThread, nullptr, 0, nullptr)) CloseHandle(t);
+            else { g_dlBusy = false; PostToPage("{\"type\":\"updateFailed\",\"reason\":\"disk\"}"); }
+        }
+    } else if (type == "cancelDownload") {
+        g_dlCancel = true;
+    } else if (type == "installUpdate") {
+        if (!g_installBusy.exchange(true)) {
+            if (HANDLE t = CreateThread(nullptr, 0, InstallUpdateThread, nullptr, 0, nullptr)) CloseHandle(t);
+            else { g_installBusy = false; PostToPage("{\"type\":\"updateInstall\",\"result\":\"failed\"}"); }
+        }
     } else if (type == "pickExe") {
         OnPickExe(wv);
     } else if (type == "listPrograms") {
@@ -745,7 +851,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int) {
     wind::SweepStaleIniTmp(IniPath());   // temp files a killed Settings (installer taskkill) left behind
 
     bool onboard = lpCmdLine && wcsstr(lpCmdLine, L"--onboard") != nullptr;
-    g_openUpdate = lpCmdLine && wcsstr(lpCmdLine, L"--update") != nullptr;
+    // --updated and --update-failed <version> come from WindTray after a restart to update; --update
+    // from its startup check. Test the longer ones first: "--update" is a prefix of both.
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--updated")) g_openUpdate = "updated";
+    else if (const wchar_t* f = lpCmdLine ? wcsstr(lpCmdLine, L"--update-failed") : nullptr) {
+        std::string v = Narrow(f + wcslen(L"--update-failed"));
+        v.erase(0, v.find_first_not_of(' '));
+        v = v.substr(0, v.find(' '));
+        int parts[3];
+        // Rebuilt from the numbers, so nothing else from the command line reaches the page.
+        g_openUpdate = "failed:" + (wind::ParseVersion(v, parts) ? std::to_string(parts[0]) + "." + std::to_string(parts[1]) + "." + std::to_string(parts[2]) : std::string());
+    } else if (lpCmdLine && wcsstr(lpCmdLine, L"--update")) g_openUpdate = "check";
     // Settings should never run without the magnifier, and never show the config page against a
     // not-yet-set-up config. So, when launched as Settings (no --onboard):
     //   - NOT set up yet  -> launch Wind.exe and exit. Wind sees onboarded==0 and runs the guided

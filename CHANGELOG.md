@@ -3,6 +3,10 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version. See `docs/architecture/11-build-test-release.md`.
 
+## 0.35.0
+
+- New: Wind updates itself. Download fetches the new version in Settings and checks it, then Restart to update installs it and starts Wind again. Windows asks for permission once.
+
 ## 0.34.0
 
 - New: Actions. Give a program its own settings, used while it is in front or while it runs. It replaces profiles.
