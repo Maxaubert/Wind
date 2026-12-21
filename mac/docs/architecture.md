@@ -1290,6 +1290,19 @@ Spec and plan: `~/Documents/Claude/research/wind-mac/2026-11-01-settings-port-sp
   binding (schema `onKey`, `SettingRow.svelte`) and dims a switched-off binding; `findBindClash` skips it.
   The schema defaults and ranges are checked against `Tests/fixtures/config_defaults.json`
   (regenerate with `swift run wind-checks --write-defaults` after changing `Config`).
+- **Update check (Windows #650, 2026-12-21):** Wind for Mac releases are the repo's `mac-v<version>` tags, and
+  the repo's "latest" release is the Windows one, so `Updater.swift` reads GitHub's release list
+  (`UpdateCheck.releasesURL`, 100 newest) and `WindCore/UpdateCheck.swift` picks the highest mac-v version that is
+  neither a draft nor a pre-release, compares it with `CFBundleShortVersionString` and builds the page's
+  `updateInfo` (status `available`/`none`/`error`, the What's new notes with Windows' New:/Faster:/Fixed: kinds,
+  the zip size); checked by wind-checks (`UpdateChecks.swift`). The page is Windows' updater, shared in
+  `ui-shared/src/update/` (`update.svelte.js`, `UpdateButton.svelte` the sidebar pill, `UpdatePanel.svelte` What's
+  new); each app hands it its bridge with `useBridge`. Check for updates on About posts `checkUpdate`; Download posts
+  `openRelease` with the version only and the host opens `releases/tag/mac-v<version>` built from it. Wind never
+  downloads or installs anything, and the Mac never answers Windows' pretend `test` status. At launch (8 s in,
+  never in a test build, never before `onboarded`) `AppDelegate.startupUpdateCheck` opens Settings on the panel when
+  there is a newer release, at most once a day per version (`updateShown` in UserDefaults, as Windows' `update.last`):
+  `openUpdate` in `__windInit` for a new page, a pushed `showUpdate` for an open one. There is no opt-out (Windows has none).
 - **Shared with Windows:** `ViewMath.swift`, `ZoomController.swift` and `ViewOwner.swift` are checked
   against the repo's `tests/fixtures/shared/` (wind-checks `SharedFixtures.swift`; the Windows tests read
   the same files). Rows tagged `all` come from the Windows code and must match here; deliberate

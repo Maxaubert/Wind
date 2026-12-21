@@ -68,6 +68,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         tryStart(prompt: !setup)
         if setup { showSettings(onboard: true) }
+        #if !WIND_TEST_CHANNEL
+        // Test builds never ask GitHub at launch: no network and no window of their own during a suite.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.startupUpdateCheck() }
+        #endif
+    }
+
+    /// The update check at startup (as Windows' WindTray, #650): when GitHub has a newer Wind for Mac,
+    /// open Settings on the update panel, because most people never open Settings. At most once a day per
+    /// version (`Updater.shownKey`), never over the first-run setup, never installs anything.
+    private func startupUpdateCheck() {
+        Updater.check { [weak self] msg in
+            guard let self, msg["status"] as? String == "available", let version = msg["version"] as? String else { return }
+            if self.settingsWindow.isOnboarding || !self.mag.config.onboarded { return }
+            let d = UserDefaults.standard
+            guard let stamp = UpdateCheck.startupStamp(version: version, day: Updater.today(), last: d.string(forKey: Updater.shownKey)) else { return }
+            d.set(stamp, forKey: Updater.shownKey)
+            Log.info("update check: \(version) available, opening Settings")
+            self.showSettings(onboard: false, openUpdate: true)
+        }
     }
 
     /// Open the first-run setup at launch: it was never finished, or a permission Wind needs is
@@ -332,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() { showSettings(onboard: false) }
 
-    func showSettings(onboard: Bool) {
+    func showSettings(onboard: Bool, openUpdate: Bool = false) {
         settingsWindow.onCapture = { [weak self] on in self?.mag.bindsSuspended = on }
         settingsWindow.runningEngine = { DrawZoom.enabled ? (DrawZoom.backdrop ? "backdrop" : "draw") : "zoom" }
         settingsWindow.macStatus = { [weak self] in self?.macStatusDict() ?? [:] }
@@ -361,7 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         settingsWindow.show(config: mag.config, save: { [weak self] c in
             self?.saveConfig { $0 = c }
-        }, fixZoom: { [weak self] in self?.turnOffSystemZoom() }, onboard: onboard)
+        }, fixZoom: { [weak self] in self?.turnOffSystemZoom() }, onboard: onboard, openUpdate: openUpdate)
     }
 
     /// The icon shows while Wind lacks Accessibility whatever the setting: it is where Wind says so.

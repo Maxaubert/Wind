@@ -8,6 +8,7 @@
 //   window.__mac      the macStatus the mock host reports
 //   window.__refuse   keys the host refuses (answers configWriteFailed)
 //   window.__hostSend(msg)  push a message to the page, as the host's evaluateJavaScript does
+//   window.__upd      the answer to checkUpdate ({status, version, sizeMb, notes}); none when unset
 //
 // opts.values  config overrides; opts.mac  macStatus overrides; opts.init  inject window.__windInit
 // as the real host does (otherwise the first getSession asks with getConfig).
@@ -27,7 +28,7 @@ export async function mockHost(page, opts = {}) {
     window.__refuse = refuse || [];
     window.__hostSend = (msg) => window.__windReceive && window.__windReceive(msg);
     const send = (msg) => queueMicrotask(() => window.__hostSend(msg));
-    if (init) window.__windInit = { values: { ...values }, runningModel: values.engine || 'zoom', mac: { ...mac }, resume: !!resume };
+    if (init) window.__windInit = { values: { ...values }, runningModel: values.engine || 'zoom', mac: { ...mac }, resume: !!resume, openUpdate: init === 'update' };
     window.__windMock = (msg) => {
       window.__msgs.push(msg);
       if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live }, runningModel: window.__live.engine || 'zoom' });
@@ -35,8 +36,9 @@ export async function mockHost(page, opts = {}) {
         if (window.__refuse.includes(msg.key)) send({ type: 'configWriteFailed', key: msg.key });
         else window.__live[msg.key] = msg.value;
       } else if (msg.type === 'getMacStatus') send({ type: 'macStatus', ...window.__mac });
+      else if (msg.type === 'checkUpdate') setTimeout(() => window.__hostSend({ type: 'updateInfo', current: '0.9.3', ...(window.__upd || { status: 'none' }) }), 30);
     };
-  }, { values: { ...BINDS, ...(opts.values || {}) }, mac: { ...MAC_OK, ...(opts.mac || {}) }, init: !!opts.init, refuse: opts.refuse, resume: !!opts.resume });
+  }, { values: { ...BINDS, ...(opts.values || {}) }, mac: { ...MAC_OK, ...(opts.mac || {}) }, init: opts.init === 'update' ? 'update' : !!opts.init, refuse: opts.refuse, resume: !!opts.resume });
 }
 
 // Messages of one type the page posted.

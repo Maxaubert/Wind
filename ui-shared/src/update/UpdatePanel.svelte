@@ -6,7 +6,8 @@
   // Icons: flame = new, bolt = faster, wrench = fixed (owner, 2026-12-20). Coloured SVG, no emojis.
   import { dialog } from '$shared/lib/dialog.js';
   import { update, hide, install, cancelInstall, restart, check, download } from './update.svelte.js';
-  const { version: from = '' } = $props();
+  // hint: the line under a real update, saying what to get from the release page (each app's own file).
+  const { version: from = '', hint = 'Download opens the release page.' } = $props();
 
   const count = (k) => update.notes.filter((n) => n.kind === k).length;
   const STEPS = ['Downloading', 'Checking the download', 'Installing'];
@@ -49,7 +50,7 @@
         </div>
       {:else}
         <!-- A real update: Wind cannot install it by itself yet, so the release page with its setup opens. -->
-        <p class="meta">Download opens the release page. Run Wind-Setup-x64.exe from there.</p>
+        <p class="meta">{hint}</p>
         <div class="btns">
           <button type="button" class="chip" onclick={hide}>Later</button>
           <button type="button" class="chip primary" data-autofocus onclick={download}>Download</button>

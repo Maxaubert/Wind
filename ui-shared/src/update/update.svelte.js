@@ -1,14 +1,19 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
-// The updater's state, shared by the sidebar button and the panel. The check is real: the host asks GitHub
-// for the newest release (src/platform/update_check.*) and answers updateInfo. A real update offers
-// Download, which opens its release page (the host builds the link from the version). The install with
-// progress and Restart is PRETEND and shows only for the test switch: updateTest=1 in the ini makes the
-// host answer "test" (update.test), and nothing is downloaded or installed.
+// The updater's state, shared by the sidebar button and the panel, in both settings apps (Windows ui/, Mac
+// mac/ui/). The check is real: the host asks GitHub for the newest release (Windows
+// src/platform/update_check.*, Mac Sources/WindCore/UpdateCheck.swift) and answers updateInfo. A real update
+// offers Download, which opens its release page (the host builds the link from the version). The install
+// with progress and Restart is PRETEND and shows only for the Windows test switch: updateTest=1 in the ini
+// makes the host answer "test" (update.test), and nothing is downloaded or installed. The Mac never answers "test".
+//
+// Each app hands over its bridge once with useBridge({ post, onMessage, windowControl }) before it checks.
 //
 // phase: 'none' | 'checking' | 'uptodate' | 'error' | 'available' | 'installing' | 'installed' | 'failed'
 // step while installing: 0 downloading, 1 checking the download, 2 installing. p: 0..1 over all three.
-import { windowControl, post, onMessage } from '../bridge.js';
+const noop = () => {};
+let bridge = { post: noop, onMessage: () => noop, windowControl: noop };
+export function useBridge(b) { bridge = { ...bridge, ...b }; }
 
 export const update = $state({ phase: 'none', open: false, test: false, version: '', sizeMb: 0, headline: '', notes: [], p: 0, step: 0 });
 
@@ -32,7 +37,7 @@ export function check(open = true) {
   wantOpen = open;
   update.phase = 'checking';
   if (open) update.open = true;
-  post({ type: 'checkUpdate' });
+  bridge.post({ type: 'checkUpdate' });
 }
 // The host's answer. status: available | none | error | test. Only the answer to a check still in
 // progress counts: after Cancel, or once a second answer already came in, a late one is dropped.
@@ -54,7 +59,7 @@ let listening = false;
 export function listen() {
   if (listening) return () => {};
   listening = true;
-  const off = onMessage((m) => {
+  const off = bridge.onMessage((m) => {
     if (m && m.type === 'updateInfo') answer(m);
     else if (m && m.type === 'showUpdate') check(true);
   });
@@ -66,7 +71,7 @@ export const hide = () => { update.open = false; wantOpen = false; if (['uptodat
 
 // A real update: the release page opens in the browser, and the panel closes (the sidebar button stays).
 export function download() {
-  post({ type: 'openRelease', version: update.version });
+  bridge.post({ type: 'openRelease', version: update.version });
   update.open = false;
 }
 
@@ -89,6 +94,6 @@ export function cancelInstall() {
 }
 // Restart: Wind restarts itself (the same command as the engine switch). The pretend update is then done.
 export function restart() {
-  windowControl('restartWind');
+  bridge.windowControl('restartWind');
   Object.assign(update, { phase: 'none', open: false, p: 0, step: 0 });
 }

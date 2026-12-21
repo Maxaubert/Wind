@@ -6,7 +6,8 @@ Drives the real page through the test-only channel command `settings js <base64>
 the page, result in js.json), then checks config.json and the config Wind runs on (state.json).
 Covers: the page loads, a slider, a toggle and a select write config.json and Wind reloads them, a
 keybind recorded on the page works as a real hotkey (and one another action uses is refused), an edit made elsewhere reaches the page, the
-macOS status shows, the Menu bar page writes its switches and lists, the first-run setup opens with
+macOS status shows, the Menu bar page writes its switches and lists, Check for updates answers from
+GitHub (needs the network; an error answer passes too), the first-run setup opens with
 ?mode=onboard and writes onboarded.
 Screenshots of every page go to build/settings-shots/ (checked by eye).
 
@@ -230,6 +231,21 @@ js("const i = document.querySelector('.side .search input'); i.value = 'zoom'; i
 time.sleep(0.5)
 check("screenshot search", shot("search"))
 js("const i = document.querySelector('.side .search input'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); return true")
+
+# ---- update check (real GitHub: the newest mac-v release against this build) -------------------------------
+go("about")
+js("document.querySelector('[data-key=\"__checkUpdate\"] button').click(); return true")
+title = until(lambda: js("const d = document.querySelector('[role=dialog] h2'); return d && !/Checking/.test(d.textContent) ? d.textContent : ''"), timeout=15)
+version = open(os.path.join(ROOT, "VERSION")).read().strip()
+check("Check for updates answers from GitHub", title in ("Wind is up to date", "Could not check for updates") or title.startswith("Wind "), str(title))
+if title.startswith("Wind ") and title != "Wind is up to date":
+    newer = title.split(" ", 1)[1]
+    check("an offered update is a newer mac-v version", tuple(map(int, newer.split("."))) > tuple(map(int, version.split("."))), newer)
+    check("a real update offers Download, never Install",
+          js("const b = [...document.querySelectorAll('[role=dialog] button')].map((e) => e.textContent); return b.includes('Download') && !b.includes('Install')"))
+check("screenshot update", shot("update"))
+js("[...document.querySelectorAll('[role=dialog] button')].find((b) => /OK|Close|Later/.test(b.textContent)).click(); return true")
+check("the update panel closes", bool(until(lambda: js("return !document.querySelector('[role=dialog]')"))))
 
 # ---- first-run setup ---------------------------------------------------------------------------------------
 set_config(onboarded=False)

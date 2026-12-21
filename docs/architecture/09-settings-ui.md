@@ -180,7 +180,7 @@ GitHub's `releases/latest`, a pure parser with tests in `tests/test_update_check
 - Check for updates on the About page posts `checkUpdate`; a worker answers `updateInfo` with status
   `available` (version, sizeMb, notes), `none`, `error` or `test`.
 
-The page (`ui/src/update/`) shows a teal pill at the bottom of the sidebar and the What's new panel. A real
+The page (`ui-shared/src/update/`, shared with Wind for Mac, which hands it its bridge with `useBridge`) shows a teal pill at the bottom of the sidebar and the What's new panel. A real
 update offers Download: `openRelease` with the version, and the host opens the release page built from that
 number only. Wind does not install updates itself yet. `updateTest=1` (a UI-only key, never written by Wind
 or Setup) answers `test`: a pretend update with a pretend install, progress and Restart, for trying the look.
