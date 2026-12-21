@@ -67,6 +67,24 @@ check("quick zoom out to 1x", s["level"] == 1 and s["sky"]["scale"] == 1, f"leve
 ctl("post key ctrl+opt+z down"); ctl("post key ctrl+opt+z up"); s = ctl("state", wait=0.6)
 check("quick zoom back in to the remembered level", abs(s["level"] - 4) < 0.05, f"level {s['level']:.2f}")
 
+# Extra-key switches (Windows' panKeysOn and the like): off, the bind is not routed and reaches the app;
+# on again, it works. The bind text stays in config.json.
+def tap_key(b, hold=0.1):
+    ctl(f"post key {b} down"); time.sleep(hold); ctl(f"post key {b} up")
+saved_sw = set_config(inspectOn=False, panKeysOn=False); time.sleep(0.4)
+tap_key("ctrl+opt+i"); s = ctl("state", wait=0.4)
+check("Inspect switched off: its key does nothing", not s["inspect"], f"inspect {s['inspect']}")
+c0 = s["center"]; tap_key("ctrl+opt+left", 0.5); s = ctl("state", wait=0.3)
+check("pan keys switched off: no pan", abs(s["center"][0] - c0[0]) < 1, f"{c0[0]:.0f} -> {s['center'][0]:.0f}")
+set_config(inspectOn=True, panKeysOn=True); time.sleep(0.4)
+c0 = ctl("state")["center"]; tap_key("ctrl+opt+left", 0.5); s = ctl("state", wait=0.3)
+check("pan keys switched on again: they pan", s["center"][0] < c0[0] - 2, f"{c0[0]:.0f} -> {s['center'][0]:.0f}")
+tap_key("ctrl+opt+i"); s = ctl("state", wait=0.4)
+check("Inspect switched on again: its key toggles it", s["inspect"], f"inspect {s['inspect']}")
+tap_key("ctrl+opt+i"); s = ctl("state", wait=0.4)
+check("Inspect toggles off", not s["inspect"])
+set_config(**saved_sw)
+
 s = ctl("hold zoomOut 2500", wait=3.0)
 check("zoom out ends at 1x", s["level"] == 1 and s["sky"]["scale"] == 1, f"level {s['level']} sky {s['sky']['scale']}")
 

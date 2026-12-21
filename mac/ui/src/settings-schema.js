@@ -24,7 +24,9 @@
 // Keybind rows (controls/Bindings.svelte, PanBinding.svelte): `key` is the Mac config key, its value a
 // comma-joined list of Mac bind strings ("mouse4,ctrl+opt+equal", "" = unbound), `max` how many
 // bindings it takes. The pan row (`panArrows`) writes its four `panKeys` in one patch. The wheel row
-// (`wheelMods`) records modifiers only ("ctrl", "" = off). No on/off switches: an empty bind is off.
+// (`wheelMods`) records modifiers only ("ctrl", "" = off). An Extra keys row carries `onKey`, its on/off
+// switch (a bool Config key, default on, as Windows' panKeysOn and the like): off frees the key without
+// losing the bind (Config.binds() leaves it out; the row shows it dimmed).
 //
 // Every labelled row carries `keywords`: synonyms and related words people might type (never displayed,
 // searched after the label, see src/search/search.js). Add them to any new row.
@@ -65,15 +67,15 @@ export const groups = [
         // The four pan lists are written together; the arrows are drawn by the control.
         { key: '__pan', type: 'keybind', panArrows: true, panKeys: ['panLeft', 'panUp', 'panRight', 'panDown'],
           label: 'Pan with the arrow keys', keywords: ['arrows', 'arrow keys', 'move', 'scroll', 'keyboard', 'navigate', 'shift view', 'left right up down', 'hotkey', 'shortcut', 'modifier'],
-          desc: 'Hold modifier keys and an arrow to pan' },
+          desc: 'Hold modifier keys and an arrow to pan', onKey: 'panKeysOn' },
         { key: 'hideCursor', type: 'keybind', max: 1, label: 'Hide pointer', keywords: ['hide mouse', 'hide cursor', 'invisible', 'pointer visibility', 'toggle', 'hotkey', 'shortcut', 'key', 'mouse cursor'],
-          desc: 'Hide or show the pointer while zoomed', def: '' },
+          desc: 'Hide or show the pointer while zoomed', def: '', onKey: 'hideCursorOn' },
         { key: 'inspect', type: 'keybind', max: 1, label: 'Inspect mode', keywords: ['freeze', 'frozen', 'crosshair', 'tooltip', 'hover', 'look around', 'reticle', 'lock cursor', 'cursor lock', 'hotkey', 'shortcut', 'key'],
-          desc: 'Freeze the pointer so you can look around', def: '' },
+          desc: 'Freeze the pointer so you can look around', def: '', onKey: 'inspectOn' },
         // Anchor to centre (Windows #512): a scope for mouselook games. Toggles; the pointer stays free.
         // It may share Hide pointer's or Inspect's key: one press toggles all of them (Windows #632).
         { key: 'anchor', type: 'keybind', max: 1, label: 'Anchor to centre', keywords: ['anchor', 'scope', 'sniper', 'aim', 'crosshair', 'centre', 'center', 'middle', 'fixed', 'lock view', 'freeze view', 'stop moving', 'still', 'game', 'shooter', 'fps', 'toggle', 'hotkey', 'shortcut', 'key'],
-          desc: 'Keep the zoomed view on the middle of the screen', def: '' },
+          desc: 'Keep the zoomed view on the middle of the screen', def: '', onKey: 'anchorOn' },
         // Quit Wind (cmd+escape) has no row (owner 2026-11-03); the bind still works and stays in config.json.
       ] },
     ] },
@@ -222,14 +224,18 @@ export const allRows = groups.flatMap(groupRows);
 export const rowKeys = (r) => (r.panKeys ? r.panKeys : r.key.startsWith('__') ? [] : [r.key]);
 
 // Defaults of every config key the page shows (as the strings the host sends). The pan keys default
-// to ctrl+opt plus their arrow (Config.swift); the four menu bar lists to the menu model's defaults.
+// to ctrl+opt plus their arrow (Config.swift); the four menu bar lists to the menu model's defaults; the
+// keybind rows' on/off switches (`onKey`) to on.
 export function schemaDefaults() {
   // The menu bar lists as a config without them reads (MenuLayout.swift), drawn by the custom page, not rows.
   // An empty order is the default order (Config.swift ships them empty).
   const { menuSliders, menuToggles } = menuDefaults();
   const lists = { menuSliders, menuToggles, menuSliderOrder: '', menuToggleOrder: '' };
   const d = { panLeft: 'ctrl+opt+left', panUp: 'ctrl+opt+up', panRight: 'ctrl+opt+right', panDown: 'ctrl+opt+down', ...lists };
-  for (const r of allRows) if (!r.key.startsWith('__') && r.def !== undefined) d[r.key] = String(r.def);
+  for (const r of allRows) {
+    if (!r.key.startsWith('__') && r.def !== undefined) d[r.key] = String(r.def);
+    if (r.onKey) d[r.onKey] = '1';   // the extra-key switches ship on
+  }
   return d;
 }
 

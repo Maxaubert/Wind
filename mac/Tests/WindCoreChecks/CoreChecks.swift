@@ -739,4 +739,27 @@ struct AnchorTests {
         expect(toggleRiders(of: .zoomIn, in: z.binds().binds).isEmpty)
         expect(Config().anchor.isEmpty)
     }
+
+    /// Windows' extra-key switches: off drops the action's binds (not routed, not swallowed, no clash)
+    /// but keeps them in the config.
+    func switchesTurnBindsOff() throws {
+        let d = Config()
+        expect(d.panKeysOn && d.hideCursorOn && d.inspectOn && d.anchorOn)
+        expect(d.binds().binds[.panLeft] == [parseBind("ctrl+opt+left")!])
+        let c = try Config.load(from: Data(#"{"panKeysOn": false, "hideCursorOn": false, "inspectOn": false, "anchorOn": false, "hideCursor": ["f13"], "inspect": ["ctrl+opt+i"], "anchor": ["f14"], "zoomIn": ["f15"]}"#.utf8))
+        let b = c.binds().binds
+        for a in [Action.panLeft, .panRight, .panUp, .panDown, .hideCursor, .inspect, .anchor] {
+            expect(b[a] == nil); expect(!c.isOn(a))
+        }
+        expect(b[.zoomIn]?.count == 1 && b[.quit]?.count == 1)
+        expect(c.inspect == ["ctrl+opt+i"] && c.panLeft == ["ctrl+opt+left"])   // kept
+        var r = InputRouter(); r.setBinds(b)
+        expect(r.triggerDown(.key(0x22), mods: [.ctrl, .opt]) == (false, nil))   // the app gets Ctrl+Opt+I
+        expect(r.triggerDown(.key(0x7B), mods: [.ctrl, .opt]) == (false, nil))   // and Ctrl+Opt+Left
+        // A switched-off bind is no clash: zoom in on Inspect's key only warns while Inspect is on.
+        let on = try Config.load(from: Data(#"{"zoomIn": ["ctrl+opt+i"], "inspect": ["ctrl+opt+i"]}"#.utf8))
+        expect(on.binds().problems.count == 1)
+        let off = try Config.load(from: Data(#"{"zoomIn": ["ctrl+opt+i"], "inspect": ["ctrl+opt+i"], "inspectOn": false}"#.utf8))
+        expect(off.binds().problems.isEmpty)
+    }
 }

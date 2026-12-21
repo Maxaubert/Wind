@@ -238,8 +238,8 @@ test('hotkeys rows show the Mac binds as boxes with glyphs', async ({ page }) =>
   await expect(row(page, 'wheelZoomMods').locator('.kchg .kc')).toHaveText(['⌃+Scroll']);
   await expect(row(page, '__pan').locator('.kchg .kc')).toContainText('Arrow keys');
   await expect(row(page, 'hideCursor').getByRole('button', { name: 'Set Hide pointer key' })).toBeVisible();
-  // No on/off switches on the Hotkeys page.
-  await expect(page.locator('main').getByRole('switch')).toHaveCount(0);
+  // On/off switches only on the four Extra keys rows (Windows' extra-key switches).
+  await expect(page.locator('main').getByRole('switch')).toHaveCount(4);
 });
 
 // ---- select list and slider keys (owner 2026-11-01) ---------------------------------------------------

@@ -1282,6 +1282,12 @@ Spec and plan: `~/Documents/Claude/research/wind-mac/2026-11-01-settings-port-sp
   Unlike the Windows hook, a superset combo never clashes (exact modifiers), and no toggles share a key.
   The rule is `bindPairVerdict` in `Binds.swift` and `keybindRules.js`, both checked against the
   fixture's `pair` lines; a hand-edited clash is logged by `Config.binds()` (routing unchanged).
+- **Extra-key switches (Windows' `panKeysOn`, `hideCursorOn`, `cursorLockOn`, `fixedViewOn`; 2026-12-21):**
+  `panKeysOn` (the four pan binds), `hideCursorOn`, `inspectOn` and `anchorOn` in config.json, default on.
+  Off, `Config.binds()` leaves that action's binds out (`Config.isOn`), so the router neither fires nor
+  swallows them and they clash with nothing; the bind text stays in the file. A toggle left with no bind
+  is switched off at the reload, as when its bind is removed. Settings draws the switch right of the
+  binding (schema `onKey`, `SettingRow.svelte`) and dims a switched-off binding; `findBindClash` skips it.
   The schema defaults and ranges are checked against `Tests/fixtures/config_defaults.json`
   (regenerate with `swift run wind-checks --write-defaults` after changing `Config`).
 - **Shared with Windows:** `ViewMath.swift`, `ZoomController.swift` and `ViewOwner.swift` are checked

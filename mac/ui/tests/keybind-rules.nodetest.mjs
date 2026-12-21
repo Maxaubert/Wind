@@ -92,4 +92,8 @@ test('findBindClash names the action already on a combo', () => {
   assert.equal(findBindClash(cfg, 'zoomOut', parseBind('shift+mouse4')), null);   // exact modifiers only
   assert.equal(findBindClash(cfg, 'inspect', parseBind('cmd+escape')), 'Quit Wind');   // the default quit
   assert.equal(findBindClash({ ...cfg, quit: '' }, 'inspect', parseBind('cmd+escape')), null);
+  // A switched-off list counts as unbound (Config.swift isOn): its combo is free.
+  assert.equal(findBindClash({ ...cfg, panKeysOn: '0' }, 'hideCursor', parseBind('ctrl+opt+left')), null);
+  assert.equal(findBindClash({ ...cfg, inspectOn: '0' }, 'zoomIn', parseBind('ctrl+opt+i')), null);
+  assert.equal(findBindClash({ ...cfg, inspectOn: '1' }, 'zoomIn', parseBind('ctrl+opt+i')), 'Inspect mode');
 });

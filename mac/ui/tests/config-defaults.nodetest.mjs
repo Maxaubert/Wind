@@ -41,8 +41,10 @@ test('every row writes real Config keys', () => {
   for (const r of configRows) for (const k of rowKeys(r)) assert.ok(core[k], `${r.key}: ${k} is not a Config key`);
 });
 
+const switchKeys = allRows.filter((r) => r.onKey).map((r) => r.onKey);
+
 test('every Config key has a row, or is listed as left out on purpose', () => {
-  const shown = new Set(configRows.flatMap(rowKeys));
+  const shown = new Set([...configRows.flatMap(rowKeys), ...switchKeys]);
   for (const k of Object.keys(core)) assert.ok(shown.has(k) || NO_ROW[k] || CUSTOM.includes(k), `${k} has no row and is not in NO_ROW or CUSTOM`);
   for (const k of CUSTOM) assert.ok(core[k] && !shown.has(k), `${k} is in CUSTOM but is not a Config key or has a row`);
   for (const k of Object.keys(NO_ROW)) assert.ok(!shown.has(k), `${k} is in NO_ROW but has a row`);
@@ -105,6 +107,16 @@ test('toggles are bool keys; keybind rows are bind lists, the wheel row a string
   for (const r of allRows.filter((x) => x.type === 'toggle')) assert.equal(core[r.key].type, 'bool', r.key);
   for (const r of allRows.filter((x) => x.type === 'keybind')) {
     for (const k of rowKeys(r)) assert.equal(core[k].type, r.wheelMods ? 'string' : 'list', k);
+  }
+});
+
+test('the extra keys\' on/off switches are bool Config keys, on by default', () => {
+  assert.deepEqual(switchKeys, ['panKeysOn', 'hideCursorOn', 'inspectOn', 'anchorOn']);
+  const d = schemaDefaults(), v = fill({ values: {} });
+  for (const k of switchKeys) {
+    assert.equal(core[k]?.type, 'bool', k);
+    assert.equal(d[k], core[k].def, `${k} default`);
+    assert.equal(v[k], core[k].def, `${k} fill`);
   }
 });
 

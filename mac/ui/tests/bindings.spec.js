@@ -204,3 +204,36 @@ test('a bind Wind ignores shows struck through so it can be removed', async ({ p
   await expect(r.locator('.kchg .kc').first()).toHaveClass(/bad/);
   await expect(r.locator('.kchg').first()).toHaveAttribute('aria-label', /not used/);
 });
+
+test('an extra key\'s switch turns its bind off without losing it, and a switched-off bind is no clash', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  for (const k of ['__pan', 'hideCursor', 'inspect', 'anchor']) await expect(row(page, k).getByRole('switch')).toBeChecked();
+  await expect(row(page, 'zoomIn').getByRole('switch')).toHaveCount(0);   // zoom has no switch
+  // Inspect on: Zoom out may not take its combination.
+  const z = row(page, 'zoomOut');
+  await z.getByRole('button', { name: 'Add Zoom out key' }).click();
+  await page.keyboard.press('Control+Alt+KeyI');
+  await expect(z.locator('.refusal')).toContainText('already used by Inspect mode');
+  await page.keyboard.press('Escape');
+  const r = row(page, 'inspect');
+  await r.getByRole('switch', { name: 'Inspect mode' }).uncheck({ force: true });
+  await expect.poll(() => live(page, 'inspectOn')).toBe('0');
+  await expect(r.locator('.kwrap')).toHaveClass(/off/);
+  expect(await live(page, 'inspect')).toBe('ctrl+opt+i');   // the bind stays
+  // Inspect off: the combination is free.
+  await z.getByRole('button', { name: 'Add Zoom out key' }).click();
+  await page.keyboard.press('Control+Alt+KeyI');
+  await expect.poll(() => live(page, 'zoomOut')).toBe('mouse3,ctrl+opt+minus,ctrl+opt+i');
+  await r.getByRole('switch', { name: 'Inspect mode' }).check({ force: true });
+  await expect.poll(() => live(page, 'inspectOn')).toBe('1');
+  await expect(r.locator('.kwrap')).not.toHaveClass(/off/);
+});
+
+test('the pan switch writes panKeysOn and keeps the pan binds', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  await row(page, '__pan').getByRole('switch', { name: 'Pan with the arrow keys' }).uncheck({ force: true });
+  await expect.poll(() => live(page, 'panKeysOn')).toBe('0');
+  expect(await wrote(page, 'panLeft')).toBeUndefined();
+});

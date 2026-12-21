@@ -107,9 +107,15 @@ export function bindPairVerdict(a, ba, b, bb) {
 }
 // Every action bind Settings can meet: the rows, plus Quit (not on the page; Config.swift's default).
 const QUIT_DEFAULT = 'cmd+escape';
+// The on/off switch of each list that has one (Config.swift isOn); a switched-off list counts as unbound,
+// as Config.binds() leaves it out.
+export const BIND_SWITCH = { panLeft: 'panKeysOn', panRight: 'panKeysOn', panUp: 'panKeysOn', panDown: 'panKeysOn',
+  hideCursor: 'hideCursorOn', inspect: 'inspectOn', anchor: 'anchorOn' };
+const switchedOff = (cfg, key) => BIND_SWITCH[key] && String(cfg[BIND_SWITCH[key]] ?? '1') === '0';
 // The label of the action (other than `action`) already on bind `b` in config `cfg`, or null.
 export function findBindClash(cfg, action, b) {
   for (const [key, label] of [...BIND_KEYS, ['quit', 'Quit Wind']]) {
+    if (switchedOff(cfg, key)) continue;
     const v = key === 'quit' && cfg.quit === undefined ? QUIT_DEFAULT : cfg[key];
     for (const t of splitBinds(v)) {
       const o = parseBind(t);

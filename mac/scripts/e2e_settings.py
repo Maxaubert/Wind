@@ -176,6 +176,18 @@ check("a refused value shows the prompt", bool(prompt) and "maxLevel" in prompt,
 js("[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Close').click(); return true")
 check("the prompt closes", bool(until(lambda: js("return !document.querySelector('[role=dialog]')"))))
 
+# ---- an extra key's on/off switch (Windows' extra-key switches) ----------------------------------------
+go("hotkeys")
+n = js("return document.querySelectorAll('main input[role=switch]').length")
+check("the four extra keys carry a switch", n == 4, str(n))
+js("document.querySelector('[data-key=\"inspect\"] input[role=switch]').click(); return true")
+check("the switch writes inspectOn", bool(until(lambda: cfg().get("inspectOn") is False)), str(cfg().get("inspectOn")))
+check("Wind reloads the switch", bool(until(lambda: running("inspectOn") is False)), str(running("inspectOn")))
+check("the bind is kept", cfg().get("inspect") == ["ctrl+opt+j"], str(cfg().get("inspect")))
+check("the switched-off binding is dimmed", bool(js("return document.querySelector('[data-key=\"inspect\"] .kwrap').classList.contains('off')")))
+js("document.querySelector('[data-key=\"inspect\"] input[role=switch]').click(); return true")
+check("the switch turns it back on", bool(until(lambda: cfg().get("inspectOn") is True)), str(cfg().get("inspectOn")))
+
 # ---- an edit made elsewhere reaches the page ---------------------------------------------------------------
 go("zoom")
 set_config(maxLevel=20)

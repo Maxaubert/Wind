@@ -24,6 +24,13 @@ public struct Config: Codable, Equatable {
     public var hideCursor: [String] = []          // toggles hiding the pointer (Wind's hideCursor hotkey)
     public var anchor: [String] = []              // toggles Anchor to centre (Windows' fixedViewVk, #512)
     public var quit = ["cmd+escape"]               // like Win+Esc closing Windows Wind
+    // Extra-key switches (Windows' panKeysOn, hideCursorOn, cursorLockOn, fixedViewOn; default on).
+    // Off = binds() leaves the action's binds out (not routed, not swallowed, no clash), but the bind
+    // stays in the file and the settings page shows it dimmed.
+    public var panKeysOn = true                   // the four pan binds
+    public var hideCursorOn = true
+    public var inspectOn = true
+    public var anchorOn = true
 
     // Zoom feel.
     public var maxLevel = 30.0
@@ -170,7 +177,7 @@ public struct Config: Codable, Equatable {
             (.panLeft, panLeft), (.panRight, panRight), (.panUp, panUp), (.panDown, panDown),
             (.inspect, inspect), (.hideCursor, hideCursor), (.anchor, anchor), (.quit, quit),
         ]
-        for (action, texts) in table {
+        for (action, texts) in table where isOn(action) {
             for t in texts where !t.isEmpty {
                 guard let b = parseBind(t), b.trigger != .none else { problems.append("\(action): cannot read \"\(t)\""); continue }
                 if let why = bindProblem(b), action != .quit { problems.append("\(action): \"\(t)\" refused, \(why)"); continue }
@@ -184,6 +191,17 @@ public struct Config: Codable, Equatable {
             }
         }
         return (out, problems)
+    }
+
+    /// The action's on/off switch (Windows' extra-key switches); actions without one are always on.
+    public func isOn(_ a: Action) -> Bool {
+        switch a {
+        case .panLeft, .panRight, .panUp, .panDown: return panKeysOn
+        case .hideCursor: return hideCursorOn
+        case .inspect: return inspectOn
+        case .anchor: return anchorOn
+        default: return true
+        }
     }
 
     public var wheelMods: Mods? { Config.wheelModsOf(wheelZoomMods) }
