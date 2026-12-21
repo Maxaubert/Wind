@@ -8,7 +8,9 @@
 //   window.__mac      the macStatus the mock host reports
 //   window.__refuse   keys the host refuses (answers configWriteFailed)
 //   window.__hostSend(msg)  push a message to the page, as the host's evaluateJavaScript does
-//   window.__upd      the answer to checkUpdate ({status, version, sizeMb, notes}); none when unset
+//   window.__upd      the answer to checkUpdate ({status, version, sizeMb, notes, installable}); none when unset
+//   window.__installPlan  what the host answers to installUpdate: [ [delayMs, msg], ... ] (updateProgress,
+//                     updateInstalled, updateFailed), played in order; cancelUpdate stops the rest
 //
 // opts.values  config overrides; opts.mac  macStatus overrides; opts.init  inject window.__windInit
 // as the real host does (otherwise the first getSession asks with getConfig).
@@ -37,6 +39,10 @@ export async function mockHost(page, opts = {}) {
         else window.__live[msg.key] = msg.value;
       } else if (msg.type === 'getMacStatus') send({ type: 'macStatus', ...window.__mac });
       else if (msg.type === 'checkUpdate') setTimeout(() => window.__hostSend({ type: 'updateInfo', current: '0.9.3', ...(window.__upd || { status: 'none' }) }), 30);
+      else if (msg.type === 'installUpdate') {
+        let at = 0;
+        window.__installTimers = (window.__installPlan || []).map(([ms, m]) => setTimeout(() => window.__hostSend(m), at += ms));
+      } else if (msg.type === 'cancelUpdate') (window.__installTimers || []).forEach(clearTimeout);
     };
   }, { values: { ...BINDS, ...(opts.values || {}) }, mac: { ...MAC_OK, ...(opts.mac || {}) }, init: opts.init === 'update' ? 'update' : !!opts.init, refuse: opts.refuse, resume: !!opts.resume });
 }

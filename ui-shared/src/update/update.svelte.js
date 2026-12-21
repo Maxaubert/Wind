@@ -3,19 +3,27 @@
 // The updater's state, shared by the sidebar button and the panel, in both settings apps (Windows ui/, Mac
 // mac/ui/). The check is real: the host asks GitHub for the newest release (Windows
 // src/platform/update_check.*, Mac Sources/WindCore/UpdateCheck.swift) and answers updateInfo. A real update
-// offers Download, which opens its release page (the host builds the link from the version). The install
-// with progress and Restart is PRETEND and shows only for the Windows test switch: updateTest=1 in the ini
-// makes the host answer "test" (update.test), and nothing is downloaded or installed. The Mac never answers "test".
+// offers Download, which opens its release page (the host builds the link from the version).
 //
-// Each app hands over its bridge once with useBridge({ post, onMessage, windowControl }) before it checks.
+// Two kinds of install:
+// - Host-driven (the Mac, useBridge({ hostInstall: true })): when updateInfo says installable, Install posts
+//   installUpdate {version}; the host downloads, checks and swaps the app and answers updateProgress {p, step},
+//   updateInstalled, or updateFailed {reason, retry}. Cancel posts cancelUpdate, Restart posts restartUpdate.
+// - PRETEND (the Windows test switch only): updateTest=1 in the ini makes the host answer "test"
+//   (update.test), and a timer plays the progress; nothing is downloaded or installed. The Mac never answers "test".
+//
+// Each app hands over its bridge once with useBridge({ post, onMessage, windowControl, hostInstall }) before it checks.
 //
 // phase: 'none' | 'checking' | 'uptodate' | 'error' | 'available' | 'installing' | 'installed' | 'failed'
 // step while installing: 0 downloading, 1 checking the download, 2 installing. p: 0..1 over all three.
 const noop = () => {};
-let bridge = { post: noop, onMessage: () => noop, windowControl: noop };
+let bridge = { post: noop, onMessage: () => noop, windowControl: noop, hostInstall: false };
 export function useBridge(b) { bridge = { ...bridge, ...b }; }
 
-export const update = $state({ phase: 'none', open: false, test: false, version: '', sizeMb: 0, headline: '', notes: [], p: 0, step: 0 });
+// installable: the host can install this release itself (host-driven mode only). reason/retry: why a
+// host-driven install failed, and whether Try again makes sense.
+export const update = $state({ phase: 'none', open: false, test: false, installable: false, version: '', sizeMb: 0, headline: '',
+                               notes: [], p: 0, step: 0, reason: '', retry: true });
 
 const PRETEND = {
   version: '0.35.0', sizeMb: 14, headline: 'Programs get their own settings',
@@ -44,6 +52,7 @@ export function check(open = true) {
 export function answer(m) {
   if (update.phase !== 'checking') return;
   update.test = m.status === 'test';
+  update.installable = !!(bridge.hostInstall && m.installable && m.status === 'available');
   if (m.status === 'test') Object.assign(update, PRETEND, { phase: 'available' });
   else if (m.status === 'available') {
     const notes = (m.notes || []).map((n) => ({ kind: n.kind, text: n.text }));
@@ -62,6 +71,7 @@ export function listen() {
   const off = bridge.onMessage((m) => {
     if (m && m.type === 'updateInfo') answer(m);
     else if (m && m.type === 'showUpdate') check(true);
+    else if (m && bridge.hostInstall) hostMessage(m);
   });
   return () => { off(); listening = false; };
 }
@@ -75,9 +85,32 @@ export function download() {
   update.open = false;
 }
 
-// The pretend install (test switch only): about four seconds through the three steps. Cancel works until Installing starts.
+// The host-driven install's answers. A progress message that arrives after Cancel is dropped until the next Install.
+let cancelled = false;
+function hostMessage(m) {
+  if (m.type === 'updateProgress') {
+    if (cancelled || !['available', 'installing', 'failed'].includes(update.phase)) return;
+    Object.assign(update, { phase: 'installing', p: Math.min(1, Math.max(0, +m.p || 0)), step: Math.min(2, Math.max(0, m.step | 0)) });
+  } else if (m.type === 'updateInstalled') {
+    cancelled = false;
+    Object.assign(update, { phase: 'installed', p: 1, step: 2 });
+  } else if (m.type === 'updateFailed') {
+    if (cancelled) return;
+    Object.assign(update, { phase: 'failed', p: 0, step: 0, reason: m.reason || '', retry: m.retry !== false });
+  }
+}
+const hostMode = () => bridge.hostInstall && !update.test;
+
+// Install: the host's install (host-driven mode), or the pretend one (test switch only): about four seconds
+// through the three steps. Cancel works until Installing starts.
 export function install(ms = 4200) {
   clearInterval(timer);
+  if (hostMode()) {
+    cancelled = false;
+    Object.assign(update, { phase: 'installing', open: true, p: 0, step: 0, reason: '' });
+    bridge.post({ type: 'installUpdate', version: update.version });
+    return;
+  }
   Object.assign(update, { phase: 'installing', open: true, p: 0, step: 0 });
   const t0 = performance.now();
   timer = setInterval(() => {
@@ -90,10 +123,13 @@ export function install(ms = 4200) {
 export function cancelInstall() {
   if (update.phase !== 'installing' || update.step >= 2) return;
   clearInterval(timer);
+  if (hostMode()) { cancelled = true; bridge.post({ type: 'cancelUpdate' }); }
   Object.assign(update, { phase: 'available', p: 0, step: 0 });
 }
-// Restart: Wind restarts itself (the same command as the engine switch). The pretend update is then done.
+// Restart: Wind restarts itself (Windows: the same command as the engine switch; the pretend update is
+// then done). Host-driven: the host quits Wind through its normal quit and a helper opens the new app.
 export function restart() {
-  bridge.windowControl('restartWind');
+  if (hostMode()) bridge.post({ type: 'restartUpdate' });
+  else bridge.windowControl('restartWind');
   Object.assign(update, { phase: 'none', open: false, p: 0, step: 0 });
 }

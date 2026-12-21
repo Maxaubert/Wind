@@ -104,6 +104,21 @@ test('a real update: the version, size and notes come from the host', async ({ p
   await expect(pill(page)).toHaveText(/Update to 0\.36\.1/);                 // the sidebar button stays
 });
 
+test('Windows ignores the Mac host install: installable still offers Download, and the pretend install posts nothing', async ({ page }) => {
+  await page.evaluate(() => { window.__upd = { status: 'available', version: '0.36.1', sizeMb: 13.9, installable: true, notes: [] }; });
+  await findUpdate(page);
+  const dlg = page.getByRole('dialog', { name: 'Wind 0.36.1' });
+  await expect(dlg.getByRole('button', { name: 'Install' })).toHaveCount(0);
+  await expect(dlg.getByRole('button', { name: 'Download' })).toBeVisible();
+  await dlg.getByRole('button', { name: 'Later' }).click();
+  // The pretend update (updateTest=1) still plays its own timer and restarts through restartWind.
+  await page.evaluate(() => { window.__upd = { status: 'test' }; });
+  await page.evaluate(() => window.__hostSend({ type: 'updateProgress', p: 0.5, step: 1 }));   // a Mac message: ignored
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const msgs = await page.evaluate(() => window.__msgs.map((m) => m.type));
+  expect(msgs.filter((t) => ['installUpdate', 'cancelUpdate', 'restartUpdate'].includes(t))).toEqual([]);
+});
+
 test('a late answer after Cancel keeps the panel closed and changes nothing', async ({ page }) => {
   await page.evaluate(() => { window.__hold = []; });
   await page.evaluate(() => {   // the host answers only when the test says so

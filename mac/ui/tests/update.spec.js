@@ -5,6 +5,8 @@
 // What's new and Download, up to date, or an error. The sidebar pill reopens the panel. Download asks the
 // host to open the release page (openRelease with the version only); nothing installs. Settings opened by
 // the startup check (openUpdate in the injected state) and a pushed showUpdate show the panel at once.
+// A Developer ID release the host can install (installable) offers Install instead: the host drives the
+// progress (updateProgress), the result (updateInstalled, updateFailed) and the restart (restartUpdate).
 import { test, expect } from '@playwright/test';
 import { mockHost, open, go, row, sent } from './mock.js';
 import { readFileSync } from 'node:fs';
@@ -97,4 +99,97 @@ test('search finds Check for updates', async ({ page }) => {
   await open(page);
   await page.locator('.side .search input').fill("what's new");
   await expect(page.locator('main [data-key="__checkUpdate"]')).toBeVisible();
+});
+
+const INSTALLABLE = { ...AVAILABLE, installable: true };
+const plan = (page, p) => page.evaluate((x) => { window.__installPlan = x; }, p);
+const PROGRESS = [
+  [20, { type: 'updateProgress', p: 0.2, step: 0 }],
+  [400, { type: 'updateProgress', p: 0.55, step: 1 }],
+  [1500, { type: 'updateProgress', p: 0.6, step: 1 }],
+  [400, { type: 'updateProgress', p: 0.75, step: 2 }],
+];
+
+test('installable: Install runs the host install with its real progress, then Restart asks the host', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  await answer(page, INSTALLABLE);
+  await plan(page, [...PROGRESS, [1500, { type: 'updateInstalled' }]]);
+  await check(page);
+  const dlg = page.getByRole('dialog', { name: 'Wind 0.10.0' });
+  await expect(dlg.getByRole('button', { name: 'Download' })).toHaveCount(0);
+  await dlg.getByRole('button', { name: 'Install' }).click();
+  expect(await sent(page, 'installUpdate')).toEqual([{ type: 'installUpdate', version: '0.10.0' }]);
+  const busy = page.getByRole('dialog', { name: 'Updating Wind' });
+  await expect(busy.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '20');
+  await expect(busy).toContainText('Downloading');
+  await expect(pill(page)).toHaveText('Updating 20%');
+  await expect(busy.locator('.steps li.now')).toHaveText(/Checking the download/);
+  await expect(busy.locator('.steps li.now')).toHaveText(/Installing/);
+  await expect(busy.getByRole('button', { name: 'Cancel' })).toBeDisabled();   // the swap is never cancelled
+  const done = page.getByRole('dialog', { name: 'Update installed' });
+  await expect(done).toBeVisible();
+  await done.getByRole('button', { name: 'Restart' }).click();
+  expect(await sent(page, 'restartUpdate')).toHaveLength(1);
+  expect(await sent(page, 'window')).toEqual([]);   // not Windows' restartWind
+  expect(await sent(page, 'openRelease')).toEqual([]);
+});
+
+test('installable: Cancel while downloading tells the host and drops its late progress', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  await answer(page, INSTALLABLE);
+  await plan(page, [[20, { type: 'updateProgress', p: 0.1, step: 0 }], [1500, { type: 'updateProgress', p: 0.3, step: 0 }]]);
+  await check(page);
+  await page.getByRole('dialog', { name: 'Wind 0.10.0' }).getByRole('button', { name: 'Install' }).click();
+  const busy = page.getByRole('dialog', { name: 'Updating Wind' });
+  await expect(busy.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '10');
+  // A progress message already on its way when Cancel is pressed must not bring the progress back.
+  await page.evaluate(() => { window.__installTimers.forEach(clearTimeout); });
+  await busy.getByRole('button', { name: 'Cancel' }).click();
+  expect(await sent(page, 'cancelUpdate')).toHaveLength(1);
+  await page.evaluate(() => window.__hostSend({ type: 'updateProgress', p: 0.4, step: 0 }));
+  await expect(page.getByRole('dialog', { name: 'Wind 0.10.0' })).toBeVisible();
+  await expect(busy).toHaveCount(0);
+});
+
+test('installable: a refused download says why and offers the release page, not Try again', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  await answer(page, INSTALLABLE);
+  await plan(page, [[20, { type: 'updateProgress', p: 0.55, step: 1 }],
+                    [50, { type: 'updateFailed', reason: 'The download is signed by another developer.', retry: false }]]);
+  await check(page);
+  await page.getByRole('dialog', { name: 'Wind 0.10.0' }).getByRole('button', { name: 'Install' }).click();
+  const dlg = page.getByRole('dialog', { name: 'The update did not install' });
+  await expect(dlg).toContainText('signed by another developer');
+  await expect(dlg.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(pill(page)).toHaveText('Update failed');
+  await dlg.getByRole('button', { name: 'Download' }).click();
+  expect(await sent(page, 'openRelease')).toEqual([{ type: 'openRelease', version: '0.10.0' }]);
+});
+
+test('installable: a network failure offers Try again, which installs again', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  await answer(page, INSTALLABLE);
+  await plan(page, [[20, { type: 'updateFailed', reason: 'GitHub did not answer.', retry: true }]]);
+  await check(page);
+  await page.getByRole('dialog', { name: 'Wind 0.10.0' }).getByRole('button', { name: 'Install' }).click();
+  const dlg = page.getByRole('dialog', { name: 'The update did not install' });
+  await expect(dlg).toContainText('GitHub did not answer.');
+  await plan(page, [...PROGRESS, [50, { type: 'updateInstalled' }]]);
+  await dlg.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByRole('dialog', { name: 'Update installed' })).toBeVisible();
+  expect(await sent(page, 'installUpdate')).toHaveLength(2);
+});
+
+test('reopened Settings: the host reports an install already done after the check', async ({ page }) => {
+  await mockHost(page);
+  await open(page);
+  await answer(page, INSTALLABLE);
+  await check(page);
+  await page.evaluate(() => window.__hostSend({ type: 'updateInstalled' }));
+  await expect(page.getByRole('dialog', { name: 'Update installed' })).toBeVisible();
+  await expect(pill(page)).toHaveText('Restart to update');
 });

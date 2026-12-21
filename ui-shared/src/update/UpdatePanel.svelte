@@ -43,13 +43,13 @@
         {/each}
       </ul>
       <p class="meta">From {from}{update.sizeMb ? ' · ' + update.sizeMb + ' MB' : ''}</p>
-      {#if update.test}
+      {#if update.test || update.installable}
         <div class="btns">
           <button type="button" class="chip" onclick={hide}>Cancel</button>
           <button type="button" class="chip primary" data-autofocus onclick={() => install()}>Install</button>
         </div>
       {:else}
-        <!-- A real update: Wind cannot install it by itself yet, so the release page with its setup opens. -->
+        <!-- A real update Wind cannot install itself (Windows; a Mac release without Developer ID): the release page opens. -->
         <p class="meta">{hint}</p>
         <div class="btns">
           <button type="button" class="chip" onclick={hide}>Later</button>
@@ -94,9 +94,16 @@
     {:else}
       <h2 id="upd-t" class="plain">The update did not install</h2>
       <p class="sub">Wind {from} is still installed. Nothing was changed.</p>
+      {#if update.reason}<p class="meta reason">{update.reason}</p>{/if}
       <div class="btns">
         <button type="button" class="chip" onclick={hide}>Close</button>
-        <button type="button" class="chip primary" data-autofocus onclick={() => install()}>Try again</button>
+        {#if update.installable}
+          <!-- Host-driven: the release page is always the way out; Try again only when it can help (a network error). -->
+          <button type="button" class="chip" class:primary={!update.retry} data-autofocus={!update.retry || undefined} onclick={download}>Download</button>
+        {/if}
+        {#if !update.installable || update.retry}
+          <button type="button" class="chip primary" data-autofocus onclick={() => install()}>Try again</button>
+        {/if}
       </div>
     {/if}
     <span class="sr" role="status">{update.phase === 'installed' ? 'Update installed. Restart Wind to use it.' : ''}</span>

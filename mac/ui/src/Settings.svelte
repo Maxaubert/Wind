@@ -29,7 +29,8 @@
   import UpdateButton from '$shared/update/UpdateButton.svelte';
   import UpdatePanel from '$shared/update/UpdatePanel.svelte';
   import { update, check as checkUpdate, listen as listenUpdate, useBridge } from '$shared/update/update.svelte.js';
-  useBridge({ post, onMessage, windowControl });
+  // hostInstall: the Mac installs a Developer ID release itself (Sources/Wind/Updater.swift), so Install drives the host.
+  useBridge({ post, onMessage, windowControl, hostInstall: true });
 
   // Replaced at build time with ../VERSION (vite.config.js); empty in tests.
   const VERSION = typeof __WIND_VERSION__ === 'string' ? __WIND_VERSION__ : '';
