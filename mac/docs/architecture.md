@@ -1331,15 +1331,17 @@ same path or not. Logic in `WindCore/UpdateCheck.swift` and `WindCore/UpdateInst
   redirects only) into a staging folder from `FileManager.url(for: .itemReplacementDirectory, appropriateFor:)`
   (same volume as the app, `NSIRD_Wind_*`), with real progress (`updateProgress {p, step}`, p 0..0.55 downloading,
   0.55..0.75 checking, 0.75..1 installing). Then off the main thread: SHA-256 (CryptoKit) must match; `ditto -x -k`
-  must give exactly `Wind.app`; `SecStaticCodeCheckValidityWithErrors` (all architectures, strict, nested code)
-  must pass, and the new app must satisfy `UpdateInstall.requirement` (Apple anchor, Developer ID intermediate and
+  must give exactly `Wind.app`, a real folder (never a symlink); `SecStaticCodeCheckValidityWithErrors` (all
+  architectures, strict, nested code, symlinks only inside the bundle) must pass, and the new app must satisfy `UpdateInstall.requirement` (Apple anchor, Developer ID intermediate and
   leaf markers, leaf OU = the running team, identifier `com.maxaubert.wind`), carry the offered version in its
   signed Info.plist, and every other executable in Contents/MacOS (WindGuard) must satisfy the team requirement.
   Ad hoc, Apple Development, another team, a wrong version, a changed file or a wrong digest are refused
   (`updateFailed {reason, retry: false}`: the panel offers the release page). A network error has `retry: true`.
-  Cancel (`cancelUpdate`) works until the swap.
+  Cancel (`cancelUpdate`) works until the swap. A download larger than the release's asset size (plus 1 MB) stops.
 - **Swap:** quarantine is cleared on the new bundle only, then `renamex_np(new, app, RENAME_SWAP)`: one atomic
-  step, the old bundle ends up in the staging folder (`stage/Wind.app`, remembered in `updateBackup`). The running
+  step, the old bundle ends up in the staging folder (`stage/Wind.app`, remembered in `updateBackup`). The bundle
+  now at the app's path is checked again with the same rules; refused, it is swapped back (no window between the
+  check and the swap for anything to change the checked bundle). The running
   Wind and its WindGuard keep their open files; `Bundle.main` paths now read the new bundle (the open page keeps
   working). macOS checks a rename of an app bundle first; for an unnotarized test build that was an online lookup
   of up to 80 s (2026-12-21), so the swap runs off the main thread. `updateInstalled` follows.
@@ -1349,7 +1351,8 @@ same path or not. Logic in `WindCore/UpdateCheck.swift` and `WindCore/UpdateInst
   normal path: zoom, cursor, HID gain put back). The helper opens the new app; if no process runs
   `<app>/Contents/MacOS/Wind` within about 20 s plus 3 s, it moves the new bundle aside, puts the old one back
   and opens it. Otherwise it deletes the staging folder. Later instead of Restart: the new app, 30 s after it
-  starts with the version in `updateBackupVersion`, deletes the old bundle (`Updater.cleanUpAfterUpdate`).
+  starts with the version in `updateBackupVersion`, deletes the old bundle (`Updater.cleanUpAfterUpdate`; after a
+  rollback it only drops the emptied staging folder).
 - **Settings reopened** mid-install or after: the host follows `updateInfo` with the install's state
   (`UpdateInstaller.stateMessage`). The page side is `ui-shared/src/update/update.svelte.js` (host-driven mode,
   `hostInstall: true` from `mac/ui/src/Settings.svelte`); Windows keeps Download and its pretend install.

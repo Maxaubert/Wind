@@ -111,7 +111,9 @@ enum Updater {
         return (info as? [String: Any]) ?? [:]
     }
 
-    static let strictFlags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
+    /// Deep and strict, and no symlink in the bundle may point outside it (kSecCSRestrictSymlinks).
+    static let strictFlags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode
+                                        | kSecCSRestrictSymlinks)
 
     static func satisfies(_ code: SecStaticCode, _ requirement: String?) -> Bool {
         guard let text = requirement else { return false }
@@ -160,7 +162,11 @@ enum Updater {
     static func cleanUpAfterUpdate() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
             let d = UserDefaults.standard
-            guard let path = d.string(forKey: backupKey), d.string(forKey: backupVersionKey) == current else { return }
+            guard let path = d.string(forKey: backupKey) else { return }
+            // Another version runs: the relaunch helper put the old app back (the backup no longer holds one), or an
+            // install happened in this run and waits for its restart (it does: leave it).
+            if d.string(forKey: backupVersionKey) != current,
+               FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent("Wind.app")) { return }
             d.removeObject(forKey: backupKey); d.removeObject(forKey: backupVersionKey)
             // Only a staging folder the installer made (FileManager's item replacement folder).
             guard path.contains("/NSIRD_"), FileManager.default.fileExists(atPath: path) else { return }
@@ -262,6 +268,9 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ s: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
         guard downloadTask === task else { return }
+        // Far more than the release says (or than any Wind zip): stop before it fills the disk.
+        let cap = expectedBytes > 0 ? expectedBytes + (1 << 20) : Int64(512 << 20)
+        if totalBytesWritten > cap { return fail("The download is larger than the release.", retry: false, log: "\(totalBytesWritten) bytes") }
         let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedBytes
         guard total > 0, let m = machine.downloaded(Double(totalBytesWritten) / Double(total)) else { return }
         send(m)
@@ -313,11 +322,23 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
             return ("The download is not a Wind for Mac zip.", "ditto \(p.terminationStatus), items \(items)")
         }
         let app = dest.appendingPathComponent("Wind.app")
+        // A real folder, never a symlink: the swap moves the link itself, and what it points to could change later.
+        guard isRealDirectory(app) else { return ("The download is not a Wind for Mac zip.", "Wind.app is not a real folder") }
+        return check(app: app, team: team, version: release.version)
+    }
+
+    /// The signature check (UpdateInstall.refusal) on the bundle at `app`: nil when it may run, else (reason, log).
+    private static func check(app: URL, team: String?, version: String) -> (String, String)? {
         let f = Updater.facts(of: app, team: team, bundleID: bundleID)
-        if let r = UpdateInstall.refusal(f, runningTeam: team, offered: release.version, bundleID: bundleID) {
+        if let r = UpdateInstall.refusal(f, runningTeam: team, offered: version, bundleID: bundleID) {
             return (r, "facts \(f)")
         }
         return nil
+    }
+
+    private static func isRealDirectory(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
     }
 
     private static func sha256(of url: URL) -> String? {
@@ -336,13 +357,24 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
         let new = stage.appendingPathComponent("new/Wind.app")
         let app = appPath
         let gen = generation
+        let team = Updater.runningTeam()
         // Off the main thread: macOS checks a rename of an app bundle (App Management) and it can take a while.
         DispatchQueue.global(qos: .userInitiated).async {
             // A quarantine flag on the new bundle would make macOS ask at the next start; only the new bundle is touched.
             UpdateInstaller.clearQuarantine(new)
             let t0 = Date()
-            let r = new.path.withCString { a in app.withCString { b in renamex_np(a, b, UInt32(RENAME_SWAP)) } }
-            let err = r == 0 ? "" : String(cString: strerror(errno))
+            let swap = { new.path.withCString { a in app.withCString { b in renamex_np(a, b, UInt32(RENAME_SWAP)) } } }
+            var r = swap()
+            var err = r == 0 ? "" : String(cString: strerror(errno))
+            var lostOld = false   // the swap back failed: the old app waits in stage/new/Wind.app, keep the stage
+            // Check again what now sits at the app's path (the bundle that will run), so nothing can change the
+            // checked bundle between the check and the swap. Refused: swap back, the old app stays.
+            if r == 0, let (_, log) = UpdateInstaller.check(app: URL(fileURLWithPath: app), team: team, version: version) {
+                let back = swap()
+                Log.error("update: the swapped-in bundle failed the check again (\(log)); swap back \(back == 0 ? "done" : "FAILED")")
+                r = -1; err = "the installed bundle failed the signature check"
+                lostOld = back != 0
+            }
             var moved = true
             if r == 0 {
                 // stage/new/Wind.app now holds the old app: move it to stage/Wind.app, where the helper looks.
@@ -353,6 +385,11 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
             DispatchQueue.main.async { [self] in
                 guard gen == generation else { return }
                 guard r == 0 else {
+                    if lostOld {
+                        Log.error("update: the previous Wind.app is at \(new.path)")
+                        self.stage = nil   // never delete the folder that holds the old app
+                        return fail("Wind could not replace itself. Download it from the release page.", retry: false, log: err)
+                    }
                     return fail("Wind could not replace itself. Nothing was changed.", retry: false, log: "renamex_np: \(err)")
                 }
                 let d = UserDefaults.standard

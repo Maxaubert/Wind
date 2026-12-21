@@ -85,6 +85,7 @@ jobs:
           kcpw=$(openssl rand -hex 24)
           echo "::add-mask::$kcpw"
           security create-keychain -p "$kcpw" "$kc"
+          echo "keychain=$kc" >> "$GITHUB_OUTPUT"   # now, so the clean-up step removes it even if a later line fails
           security set-keychain-settings -lut 3600 "$kc"
           security unlock-keychain -p "$kcpw" "$kc"
           printf '%s' "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/wind-cert.p12"
@@ -95,7 +96,6 @@ jobs:
           id=$(security find-identity -v -p codesigning "$kc" | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
           if [[ -z "$id" ]]; then echo "MAC_CERT_P12 holds no Developer ID Application identity"; exit 1; fi
           echo "identity=$id" >> "$GITHUB_OUTPUT"
-          echo "keychain=$kc" >> "$GITHUB_OUTPUT"
           if [[ $asc == 1 ]]; then
             printf '%s' "$ASC_KEY_P8" | base64 --decode > "$RUNNER_TEMP/wind-notary.p8"
             echo "notary=asc" >> "$GITHUB_OUTPUT"
