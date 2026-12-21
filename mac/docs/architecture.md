@@ -973,9 +973,9 @@ through) and macOS zoom itself are not involved (research/wind-mac/re/2026-11-02
   than with macOS's zoom. Wind's CPU while panning: ~7% (2.5% with macOS's zoom).
 - **Hidden from other apps' captures** (2026-12-21, like Windows' `WDA_EXCLUDEFROMCAPTURE`): the overlay has
   `sharingType = .none` (`DrawZoom.hiddenFromCapture`), so `screencapture` and ScreenCaptureKit in another
-  process get the unzoomed desktop, as with Backdrop. NOT Transform: Skydive sees macOS's zoom and named
-  where the owner was zoomed (owner test 2026-12-21), since a ScreenCaptureKit stream can show the zoomed screen. Why: agents that operate the computer
-  from screenshots (ChatGPT's Skydive) saw the zoomed image and clicked in the wrong places. Measured on
+  process get the unzoomed desktop, as with Backdrop. NOT Transform: an agent capturing with ScreenCaptureKit saw macOS's zoom and named
+  where the owner was zoomed (owner test 2026-12-21). Why: agents that operate the computer
+  from screenshots saw the zoomed image and clicked in the wrong places. Measured on
   macOS 27 (Darwin 27.2) with a magenta window at the overlay's level: `.none` left it out of `screencapture`
   and of `SCScreenshotManager`/`SCStream` (with or without the cursor); a `CGDisplayStream`
   (`tools/cursorchurn/dispcap`) still shows it, so no SkyLight tag was needed. Wind's own capture already

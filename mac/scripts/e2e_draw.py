@@ -33,7 +33,7 @@ check("draw engine: capture starts", any("draw engine: capturing" in l for l in 
 check("draw engine: the overlay is left out of its own capture", any("overlay excluded (1 window)" in l for l in L))
 
 # Other apps' captures get the unzoomed desktop, as on Windows (WDA_EXCLUDEFROMCAPTURE): the overlay has
-# sharingType none, so screenshots and agents that operate the computer from screenshots (ChatGPT's Skydive)
+# sharingType none, so screenshots and agents that operate the computer from screenshots
 # see the screen as Transform and Backdrop leave it. The test build keeps the overlay capturable for the
 # ground-truth tools (WIND_DRAW_CAPTURABLE=1); `drawshare hidden` is the shipped state. Wind's test card
 # (tools/scalecard) at 1x is the reference; a zoomed capture of it differs by far more.
