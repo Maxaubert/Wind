@@ -182,8 +182,11 @@ GitHub's `releases/latest`, a pure parser with tests in `tests/test_update_check
 
 The page (`ui-shared/src/update/`, shared with Wind for Mac, which hands it its bridge with `useBridge`) shows a teal pill at the bottom of the sidebar and the What's new panel. A real
 update offers Download: `openRelease` with the version, and the host opens the release page built from that
-number only. Wind does not install updates itself yet. `updateTest=1` (a UI-only key, never written by Wind
+number only. Wind for Windows does not install updates itself yet. `updateTest=1` (a UI-only key, never written by Wind
 or Setup) answers `test`: a pretend update with a pretend install, progress and Restart, for trying the look.
+The Mac turns on the page's host-driven install (`useBridge({ hostInstall: true })`: `installUpdate`,
+`cancelUpdate`, `restartUpdate` to the host, `updateProgress`, `updateInstalled`, `updateFailed` back; see
+`mac/docs/architecture.md`, In-app update). Windows never sets it, so `installable` in an answer is ignored here.
 
 ## Tray menu page
 
