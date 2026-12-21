@@ -5,7 +5,7 @@
 Drives the real page through the test-only channel command `settings js <base64>` (runs JavaScript in
 the page, result in js.json), then checks config.json and the config Wind runs on (state.json).
 Covers: the page loads, a slider, a toggle and a select write config.json and Wind reloads them, a
-keybind recorded on the page works as a real hotkey, an edit made elsewhere reaches the page, the
+keybind recorded on the page works as a real hotkey (and one another action uses is refused), an edit made elsewhere reaches the page, the
 macOS status shows, the Menu bar page writes its switches and lists, the first-run setup opens with
 ?mode=onboard and writes onboarded.
 Screenshots of every page go to build/settings-shots/ (checked by eye).
@@ -150,6 +150,18 @@ ctl("level 1"); time.sleep(0.2)
 ctl("post key ctrl+opt+k down"); time.sleep(0.5); s = ctl("post key ctrl+opt+k up", wait=0.4)
 check("the new hotkey zooms in", s["level"] > 1.3, f"level {s['level']:.2f}")
 ctl("level 1"); time.sleep(0.2)
+# Zoom in's new key is refused on Zoom out (the tap would fire only one of them); the box keeps listening.
+before_out = cfg().get("zoomOut")
+js("""document.querySelector('[data-key="zoomOut"] .kc.ghost').click();
+window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyK', key: 'k', ctrlKey: true, altKey: true, bubbles: true }));
+return true""")
+msg = until(lambda: js("const r = document.querySelector('[data-key=\"zoomOut\"] .refusal'); return r ? r.textContent : ''"))
+check("a key another action uses is refused", "already used by Zoom in" in (msg or ""), str(msg))
+listening = js("return document.querySelectorAll('[data-key=\"zoomOut\"] .kc.live').length")
+check("the refused box keeps listening", listening == 1, str(listening))
+js("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true })); return true")
+time.sleep(0.3)
+check("the refused key is not written", cfg().get("zoomOut") == before_out, str(cfg().get("zoomOut")))
 # Through the bridge directly as well (the host types and clamps the value).
 js("window.webkit.messageHandlers.wind.postMessage({ type: 'setConfig', key: 'zoomOut', value: 'ctrl+opt+j, f13' }); return true")
 check("bridge setConfig writes a bind list", bool(until(lambda: cfg().get("zoomOut") == ["ctrl+opt+j", "f13"])), str(cfg().get("zoomOut")))

@@ -1246,6 +1246,13 @@ Spec and plan: `~/Documents/Claude/research/wind-mac/2026-11-01-settings-port-sp
   Finishing, skipping or closing it writes `onboarded`.
 - **Keybind rules:** `Binds.swift` `bindVerdict` and `ui/src/lib/keybindRules.js` must agree; both
   are checked against `Tests/fixtures/mac_keybind_cases.txt` (wind-checks and `npm run test:rules`).
+- **Clashing binds:** the tap fires only the first action (`Action` order) whose bind matches the
+  trigger and exactly the held modifiers, so two actions on one combo leave one dead. Settings refuses
+  such a recorded press (keybind boxes, the pan row and the setup's zoom keys; `findBindClash`, Quit's
+  Cmd+Esc included though it has no row) with "X is already used by Y", and the box keeps listening.
+  Unlike the Windows hook, a superset combo never clashes (exact modifiers), and no toggles share a key.
+  The rule is `bindPairVerdict` in `Binds.swift` and `keybindRules.js`, both checked against the
+  fixture's `pair` lines; a hand-edited clash is logged by `Config.binds()` (routing unchanged).
   The schema defaults and ranges are checked against `Tests/fixtures/config_defaults.json`
   (regenerate with `swift run wind-checks --write-defaults` after changing `Config`).
 - **Shared with Windows:** `ViewMath.swift`, `ZoomController.swift` and `ViewOwner.swift` are checked

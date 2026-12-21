@@ -173,6 +173,11 @@ public struct Config: Codable, Equatable {
             for t in texts where !t.isEmpty {
                 guard let b = parseBind(t), b.trigger != .none else { problems.append("\(action): cannot read \"\(t)\""); continue }
                 if let why = bindProblem(b), action != .quit { problems.append("\(action): \"\(t)\" refused, \(why)"); continue }
+                // Another action already on this combo wins in the tap (Action order); the settings
+                // page refuses such a press, so only a hand-edited file gets here.
+                if let other = Action.allCases.first(where: { o in (out[o] ?? []).contains { bindPairVerdict(o, $0, action, b) == .clash } }) {
+                    problems.append("\(action): \"\(t)\" is also \(other)'s bind, so only \(other) gets it")
+                }
                 out[action, default: []].append(b)
             }
         }

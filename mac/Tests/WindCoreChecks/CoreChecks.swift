@@ -332,10 +332,20 @@ struct BindTests {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("fixtures/mac_keybind_cases.txt")
         let text = try String(contentsOf: url, encoding: .utf8)
-        var n = 0
+        var n = 0, pairs = 0
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
+            if line.hasPrefix("pair ") {
+                let f = line.split(separator: " ").map(String.init)
+                guard f.count == 6, let a = Action(rawValue: f[1]), let b = Action(rawValue: f[3]),
+                      let ba = parseBind(f[2]), let bb = parseBind(f[4]) else { print("  bad pair line: \(line)"); expect(false); continue }
+                let got = bindPairVerdict(a, ba, b, bb).rawValue
+                if got != f[5] { print("  \(line): got \(got)") }
+                expect(got == f[5])
+                pairs += 1
+                continue
+            }
             guard let sp = line.lastIndex(of: " ") else { expect(false); continue }
             let bind = line[..<sp].trimmingCharacters(in: .whitespaces)
             let want = String(line[line.index(after: sp)...])
@@ -345,6 +355,7 @@ struct BindTests {
             n += 1
         }
         expect(n > 100)
+        expect(pairs >= 15)
     }
 
     func plusKeyBinds() {
@@ -401,6 +412,14 @@ struct ConfigTests {
         expect(Config().binds().problems.isEmpty)
         expect(Config().wheelMods == [.ctrl])
         expect(Config().wheelModsAll == [[.ctrl]])
+    }
+
+    /// A hand-edited clash is logged against the action the tap never reaches; routing is unchanged.
+    func clashingBindsAreReported() throws {
+        let c = try Config.load(from: Data(#"{"zoomIn": ["mouse4"], "inspect": ["mouse4"], "hideCursor": ["shift+mouse4"]}"#.utf8))
+        let (b, problems) = c.binds()
+        expect(problems == ["inspect: \"mouse4\" is also zoomIn's bind, so only zoomIn gets it"])
+        expect(b[.inspect] == [parseBind("mouse4")!] && b[.hideCursor] == [parseBind("shift+mouse4")!])
     }
 
     func secondWheelModsAlsoZoom() throws {

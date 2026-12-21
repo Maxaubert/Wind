@@ -138,6 +138,41 @@ test.describe('the Hotkeys page', () => {
     await expect(r.getByRole('button', { name: 'Set pan modifiers' })).toBeVisible();
   });
 
+  test('a combination another action uses is refused and the box keeps listening', async ({ page }) => {
+    const r = row(page, 'hideCursor');
+    await r.getByRole('button', { name: 'Set Hide pointer key' }).click();
+    await page.keyboard.press('Control+Alt+KeyI');   // Inspect's key in this mock
+    await expect(r.locator('.refusal')).toHaveText('⌃⌥I is already used by Inspect mode. Press another, or change Inspect mode first.');
+    await r.locator('.ghost').click({ button: 'middle' });
+    await expect(r.locator('.refusal')).toHaveCount(0);
+    await expect.poll(() => live(page, 'hideCursor')).toBe('mouse2');
+    // Cmd+Esc is Quit Wind's, though Quit has no row; and Zoom out may not take Zoom in's button.
+    const z = row(page, 'zoomOut');
+    await z.locator('.kchg').first().click();
+    await page.keyboard.press('Meta+Escape');
+    await expect(z.locator('.refusal')).toContainText('already used by Quit Wind');
+    await page.keyboard.press('Control+Alt+Equal');
+    await expect(z.locator('.refusal')).toContainText('already used by Zoom in');
+    await page.keyboard.press('Escape');
+    expect(await wrote(page, 'zoomOut')).toBeUndefined();
+  });
+
+  test('pan: arrow keys another action uses are refused', async ({ page }) => {
+    const h = row(page, 'hideCursor');
+    await h.getByRole('button', { name: 'Set Hide pointer key' }).click();
+    await page.keyboard.press('Control+Shift+ArrowUp');
+    await expect.poll(() => live(page, 'hideCursor')).toBe('ctrl+shift+up');
+    const r = row(page, '__pan');
+    await r.locator('.kchg').click();
+    await page.keyboard.down('Control');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('Control');
+    await expect(r.locator('.refusal')).toContainText('already used by Hide pointer');
+    expect(await wrote(page, 'panLeft')).toBeUndefined();
+  });
+
   test('recording pauses Wind\'s hotkeys and resumes them after', async ({ page }) => {
     await row(page, 'inspect').locator('.kchg').first().click();
     await page.keyboard.press('Escape');

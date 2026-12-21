@@ -95,6 +95,28 @@ export function droppedBinds(cfg) {
   return out;
 }
 
+// Two actions on one combo (Binds.swift bindPairVerdict; both tested against the fixture's "pair" lines).
+// The tap fires only the first action whose bind matches the trigger and EXACTLY the held modifiers, so
+// the other one would never fire: a clash. Different modifiers never meet, and one action may repeat a bind.
+export function bindPairVerdict(a, ba, b, bb) {
+  if (a === b || (ba.key === undefined && ba.mouse === undefined)) return 'apart';
+  return formatBind(ba) === formatBind(bb) ? 'clash' : 'apart';
+}
+// Every action bind Settings can meet: the rows, plus Quit (not on the page; Config.swift's default).
+const QUIT_DEFAULT = 'cmd+escape';
+// The label of the action (other than `action`) already on bind `b` in config `cfg`, or null.
+export function findBindClash(cfg, action, b) {
+  for (const [key, label] of [...BIND_KEYS, ['quit', 'Quit Wind']]) {
+    const v = key === 'quit' && cfg.quit === undefined ? QUIT_DEFAULT : cfg[key];
+    for (const t of splitBinds(v)) {
+      const o = parseBind(t);
+      if (o && bindPairVerdict(action, b, key, o) === 'clash') return label;
+    }
+  }
+  return null;
+}
+export const clashText = (what, label) => `${what} is already used by ${label}. Press another, or change ${label} first.`;
+
 // Why a press was refused, in plain words (shown under the box and spoken). `what` is the readable
 // combination ("⌥A", "Left click").
 export function refusalText(verdict, what) {

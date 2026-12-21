@@ -170,3 +170,15 @@ public func bindProblem(_ b: Bind) -> String? {
 public func modsMatch(_ held: Mods, _ want: Mods) -> Bool {
     held.intersection(.all) == want
 }
+
+/// Can a bind on action `a` and a bind on action `b` both work? The tap fires the first action (in
+/// `Action` order) whose bind matches the trigger and EXACTLY the held modifiers (`modsMatch`), so two
+/// actions on one combo leave the later one dead: a clash. Different modifiers never meet (an exact
+/// match, unlike the Windows keyboard hook, which eats superset combos), and one action may list a bind
+/// twice. The settings page refuses a recorded clash (ui/src/lib/keybindRules.js bindPairVerdict); both
+/// are tested against the "pair" lines of Tests/fixtures/mac_keybind_cases.txt.
+public enum BindPair: String { case apart, clash }
+
+public func bindPairVerdict(_ a: Action, _ ba: Bind, _ b: Action, _ bb: Bind) -> BindPair {
+    a != b && ba.trigger != .none && ba == bb ? .clash : .apart
+}
