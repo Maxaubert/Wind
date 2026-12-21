@@ -279,6 +279,35 @@ followed by its own switch.
 - The hide-cursor bind (`hideCursor`, Wind's hideCursor hotkey) keeps the pointer hidden until
   pressed again; game-lock detection is paused meanwhile, as in Inspect.
 
+## Anchor to centre (Windows #512, #632; 2026-12-21)
+
+A bindable toggle (`anchor` in config.json, Settings "Anchor to centre" in Extra keys, no preset) that keeps the
+zoomed view on the screen centre while the pointer moves freely, like a scope in a mouselook game. Not in the
+menu bar panel (Windows' flyout has no such toggle).
+- The bind flips `Magnifier.anchored`, runtime only (never saved). As on Windows it survives zoom-out (pressed at
+  1x it waits for the next zoom) and a reload while a bind still reaches it; a reload that leaves it no bind
+  switches it off (Hide pointer and Inspect too). `stop()` clears it.
+- `anchorEff = anchored && zoomed && !inspect` (`anchorEffective`, WindCore), set at the top of `detectLock`.
+  Inspect wins. `computeTarget` then writes `fixedViewCentre` (the screen centre; the Mac has no MPO wall)
+  and nothing else moves the view: not the pointer, not a game lock (raw deltas are dropped and the lock's
+  virtual pointer is held at the centre, so a mouselook pan goes on from there when the anchor ends), not
+  the caret, focus or pan keys (`ViewOwnerInputs.enabled` is off, so the owner stays `.mouse`).
+- The pointer is never placed or warped (no `placePointer`, no speed compensation, no pan glide). Wind's
+  cursor and clicks are where it really is (`commitView` draws it at the read pointer against the shown
+  centre). On Transform macOS keeps a zoomed pointer inside the view, so it stops at the view's edge;
+  Render and Backdrop let it leave the view, as on Windows. With `fullPointerSpeed` it crosses the still
+  view at 1x desktop speed, so `level` times faster on screen.
+- Edge-pinned motion on Transform (the pointer held at the view's edge while the hand moves on) is hidden
+  from the lock detector like a screen edge (`nearViewEdge`), or a push against it would read as a game.
+- The off edge (not Inspect, not locked): the view jumps back to the pointer (no glide), as on Windows.
+- **Shared keys (Windows #632).** Inspect, Hide pointer and Anchor to centre may share an exact combo;
+  `bindPairVerdict` says `share` (Settings accepts it, `Config.binds` reports no problem). The tap fires
+  the first of them in `Action` order (inspect, hideCursor, anchor); `toggleRiders` gives the others,
+  which take the leader's NEW state (`Magnifier.ride`), so they stay in step even after one was switched
+  off on its own. Inspect still starts only while zoomed, so a shared Inspect key at 1x leaves its riders off.
+- Test state: `anchored`, `anchorEff`. Checks: `swift run wind-checks` (AnchorTests, the fixture's pair lines),
+  `python3 scripts/e2e_anchor.py` (real HID, vmouse, sudo).
+
 ## Pointer jumps the hand did not make
 
 After typing, macOS sometimes undid Wind's "pointer comes to the view" placement a frame later: the

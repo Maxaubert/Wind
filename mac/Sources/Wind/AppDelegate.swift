@@ -488,6 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "started": started, "axTrusted": AXIsProcessTrusted(), "tap": mag.tapActive,
             "level": mag.level, "center": [mag.currentCenter.x, mag.currentCenter.y],
             "owner": "\(mag.viewOwner)", "locked": mag.isLocked, "inspect": mag.inspect,
+            "anchored": mag.anchored, "anchorEff": mag.anchorEff,
             "pointer": [p.x, p.y],
             "focusedWindow": focusedWindowTitle(), "keyFocusApp": keyFocusApp(),
             "screen": [CGDisplayBounds(CGMainDisplayID()).width, CGDisplayBounds(CGMainDisplayID()).height],

@@ -74,6 +74,11 @@ final class Magnifier {
     private var drawFreeTicks = 0               // and ticks in a row with counts and a moving pointer
     private var tSmooth = Pt(0, 0), tVel = (x: 0.0, y: 0.0)   // smoothed hand target while zooming
     private var userHidCursor = false           // the hide-cursor bind is on
+    /// Anchor to centre (Windows #512): the bind's runtime toggle (never saved). It survives zoom-out and
+    /// a reload while a bind can still reach it; `anchorEff` is this tick's effect (zoomed, not Inspect).
+    private(set) var anchored = false
+    private(set) var anchorEff = false
+    private var prevAnchorEff = false
     private var ptrVel = (x: 0.0, y: 0.0)
     private var lastShift = Pt(0, 0)            // how far the last tick moved the view
     private var prevShift = Pt(0, 0)            // and the tick before
@@ -175,6 +180,11 @@ final class Magnifier {
         Log.level = c.logLevel
         let (b, problems) = c.binds()
         router.setBinds(b)
+        // A toggle no bind can reach any more is switched off, or it would stay on until Wind restarts
+        // (Windows #512, #628). A shared combo still reaches it (its rider is the same bind).
+        if anchored && (b[.anchor] ?? []).isEmpty { setAnchor(false, " (no bind can toggle it now)") }
+        if userHidCursor && (b[.hideCursor] ?? []).isEmpty { setUserHid(false, " (no bind can show it now)") }
+        if inspect && (b[.inspect] ?? []).isEmpty { endInspect() }
         for p in problems { Log.error("config: \(p)") }
         zoom.setMaxLevel(c.maxLevel)
         zoom.setProfile(inSpeed: c.zoomInSpeed, outSpeed: c.zoomOutSpeed, smooth: c.smoothZoom,
@@ -258,6 +268,7 @@ final class Magnifier {
         PointerTakeover.shared.watch(false)
         windCursor.show(at: nil, on: false)
         if pointerHiddenForCaret || userHidCursor { pointerHiddenForCaret = false; userHidCursor = false; SkyLight.setCursorHidden(false) }
+        anchored = false; anchorEff = false; prevAnchorEff = false
         caret.stop()
         SkyLight.reset()
         ColorFilter.restore()
@@ -564,17 +575,54 @@ final class Magnifier {
             zoom.glide(to: r.newLevel)
         case .down(.inspect):
             if !shot.active { inspect ? endInspect() : beginInspect() }
+            ride(.inspect, on: inspect)
         case .down(.hideCursor):
             // Like Wind's hideCursor hotkey: the pointer stays hidden until pressed again.
-            userHidCursor.toggle()
-            if !inspect && !pointerHiddenForCaret { SkyLight.setCursorHidden(userHidCursor) }
-            Log.info("pointer \(userHidCursor ? "hidden" : "shown") by the hide-cursor bind")
+            setUserHid(!userHidCursor, " by the hide-cursor bind")
+            ride(.hideCursor, on: userHidCursor)
+        case .down(.anchor):
+            setAnchor(!anchored, "")
+            ride(.anchor, on: anchored)
         case .down(.quit):
             onQuitRequested?()
         default:
             break
         }
         Log.verbose("bind \(ed)")
+        wake()
+    }
+
+    // MARK: toggles
+
+    /// The toggles sharing the leader's combo take its NEW state (Windows #632: they stay in step even
+    /// after one was switched off on its own). The tap fires only the leader (`toggleRiders`).
+    private func ride(_ leader: Action, on: Bool) {
+        let riders = toggleRiders(of: leader, in: router.binds)
+        guard !riders.isEmpty else { return }
+        for a in riders {
+            switch a {
+            case .inspect: if on != inspect && !shot.active { on ? beginInspect() : endInspect() }
+            case .hideCursor: setUserHid(on, "")
+            case .anchor: setAnchor(on, "")
+            default: break
+            }
+        }
+        Log.info("\(leader) \(on ? "on" : "off"), with \(riders.map { "\($0)" }.joined(separator: " and "))")
+    }
+
+    private func setUserHid(_ on: Bool, _ why: String) {
+        guard on != userHidCursor else { return }
+        userHidCursor = on
+        if !inspect && !pointerHiddenForCaret { SkyLight.setCursorHidden(on) }
+        Log.info("pointer \(on ? "hidden" : "shown")\(why)")
+    }
+
+    /// Anchor to centre (Windows #512): the tick does the rest (`anchorEff`). It also flips at 1x, where
+    /// it waits for the next zoom, as on Windows.
+    private func setAnchor(_ on: Bool, _ why: String) {
+        guard on != anchored else { return }
+        anchored = on
+        Log.info("view anchor \(on ? "on" : "off")\(why)")
         wake()
     }
 
@@ -925,7 +973,7 @@ final class Magnifier {
         // level changes, a read can be tens of points off for a few ms (the explorer, 2026-10-30).
         // Read there twice in a row, the pointer really is there (a warp, macOS undoing a
         // placement) and it is taken.
-        if let prev = lastPtr, zoomedSession, lv > 1.0001, owner.owner == .mouse, !inspect, !lock.locked,
+        if let prev = lastPtr, zoomedSession, lv > 1.0001, owner.owner == .mouse, !inspect, !lock.locked, !anchorEff,
            !DrawZoom.enabled, rawOn, CACurrentMediaTime() - lastRawAt < 1 {
             let far = ((ptr.x - prev.x) * (ptr.x - prev.x) + (ptr.y - prev.y) * (ptr.y - prev.y)).squareRoot() * lv
                 > 24 + 8 * (motion + prevRawMotion)
@@ -962,7 +1010,11 @@ final class Magnifier {
         // A pointer pushed against a screen edge stays put while the hand moves, exactly like one a
         // game holds: that is no evidence (every false lock in the owner's recording, 2026-10-30,
         // began with the pointer at x = 0 and macOS reporting the cursor hidden).
-        let atEdge = ptr.x < 2 || ptr.y < 2 || ptr.x > screen.w - 3 || ptr.y > screen.h - 3
+        // Anchored, macOS pins the zoomed pointer at the edge of the still view in the same way (Windows
+        // #512 hides edge-pinned motion of the free pointer from the lock tell while anchored).
+        anchorEff = zoomedSession && anchorEffective(on: anchored, level: lv, inspect: inspect)
+        let atViewEdge = anchorEff && !DrawZoom.enabled && nearViewEdge(Pt(ptr.x, ptr.y), centre: center, level: lv, screen: screen, margin: 2)
+        let atEdge = ptr.x < 2 || ptr.y < 2 || ptr.x > screen.w - 3 || ptr.y > screen.h - 3 || atViewEdge
         // Draw engine and Wind's own cursor: Wind hides the real cursor itself, so "hidden" cannot tell a game. A game holds
         // the pointer: it does not move at all for several ticks while counts keep coming.
         drawHeldTicks = motion > 0 && moved < 0.01 && !atEdge ? drawHeldTicks + 1 : (moved >= 0.01 ? 0 : drawHeldTicks)
@@ -1002,7 +1054,7 @@ final class Magnifier {
         if locked != wasLocked { Log.info(locked ? "game lock: panning from mouse deltas" : "game lock released") }
         wasLocked = locked
         var oi = ViewOwnerInputs()
-        oi.enabled = !locked && !inspect
+        oi.enabled = !locked && !inspect && !anchorEff   // anchored: no caret, focus or pan keys (Windows #512)
         oi.trackCaret = config.trackCaret && !shotOn       // the selection keeps the view on the pointer
         oi.trackFocus = config.trackFocus && !shotOn
         oi.mouseDx = mouseDx; oi.mouseDy = mouseDy
@@ -1042,6 +1094,13 @@ final class Magnifier {
         let takeover = tc.takeover, locked = tc.locked, prevOwner = tc.prevOwner, nowT = tc.nowT
         let panX = tc.panX, panY = tc.panY
         var target = center
+        // The anchor's off edge (Windows #512): the view jumps back to the pointer. A game lock instead
+        // pans on from the centre (virtualPtr was held there).
+        if prevAnchorEff && !anchorEff && !inspect && !locked {
+            virtualPtr = Pt(ptr.x, ptr.y)
+            handTarget = nil; returning = false; returnOffset = nil; springVel = (0, 0)
+        }
+        prevAnchorEff = anchorEff
         if inspect {
             // The real pointer stays frozen and hidden (a tooltip stays open); the hand moves the
             // crosshair (the look point) at the pointer's own speed, macOS acceleration included,
@@ -1059,6 +1118,18 @@ final class Magnifier {
             inspectLook = Pt(min(max(inspectLook.x, 0), screen.w - 1), min(max(inspectLook.y, 0), screen.h - 1))
             if SkyLight.cursorVisible { SkyLight.setCursorHidden(true, force: true) }   // the Dock can show it again
             target = mouseTarget(inspectLook, lv)
+        } else if anchorEff {
+            // ANCHOR TO CENTRE (Windows #512): the view sits on the screen centre and nothing moves it:
+            // not the pointer, not a game lock (its raw deltas are dropped), not the caret, focus or pan
+            // keys (gated off in resolveOwner). The pointer stays free and is never placed; Wind's cursor
+            // and clicks are where it really is. On macOS's zoom it cannot leave the view (macOS keeps a
+            // zoomed pointer inside it); on Render and Backdrop it can, as on Windows. A lock pans on from
+            // the centre when the anchor ends.
+            target = fixedViewCentre(level: lv, screen: screen)
+            virtualPtr = locked ? target : Pt(ptr.x, ptr.y)
+            pendingPlace = nil; pointerToView = false; handTarget = nil
+            returning = false; returnOffset = nil; springVel = (0, 0); stillTarget = nil
+            resetSmooth()
         } else if locked {
             // Without Input Monitoring there is no trustworthy hand motion: hold the view still.
             let gx = rawOn ? r.dx : 0, gy = rawOn ? r.dy : 0
@@ -1278,10 +1349,10 @@ final class Magnifier {
         // (WindowServer magnifies it), and Wind's copy doubled it and went into the shot (PointerTakeover).
         // Wind's own screenshot selection draws its crosshair where Wind's cursor would be, whichever cursor is set.
         let ownCursor = (config.cursor == "wind" && cursorCovered == nil || shotOn) && !DrawZoom.enabled && !takeover
-        let pNow = owner.owner == .mouse && !locked && !inspect ? virtualPtr : Pt(ptr.x, ptr.y)
+        let pNow = owner.owner == .mouse && !locked && !inspect && !anchorEff ? virtualPtr : Pt(ptr.x, ptr.y)
         // Following the pointer, the exact centre is the pointer's own (a placement tick writes it at
         // a .5 centre instead, which put the cursor half a point off every other frame).
-        let follow = owner.owner == .mouse && !locked && !inspect && config.mouseAlign == 0
+        let follow = owner.owner == .mouse && !locked && !inspect && !anchorEff && config.mouseAlign == 0
         let exact = follow ? clampCenter(mouseTarget(pNow, lv), level: lv, screen: screen) : center
         let drawnAt = ownCursor && !inspect && !locked && (shotOn || !SkyLight.wantHidden) ? cursorPoint(lv, centre: center, exact: exact, pointer: pNow) : nil
         windCursorOffset = drawnAt == nil ? nil : Pt(pNow.x - exact.x, pNow.y - exact.y)
@@ -1408,6 +1479,7 @@ final class Magnifier {
         wasLocked = false
         inspectRef = nil
         idleTicks = 0
+        anchorEff = false; prevAnchorEff = false    // the anchor itself (`anchored`) survives zoom-out
     }
 
     /// While zoomed, WindowServer moves the pointer in SCREEN space, so a hand movement crosses

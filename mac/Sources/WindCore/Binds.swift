@@ -175,10 +175,26 @@ public func modsMatch(_ held: Mods, _ want: Mods) -> Bool {
 /// `Action` order) whose bind matches the trigger and EXACTLY the held modifiers (`modsMatch`), so two
 /// actions on one combo leave the later one dead: a clash. Different modifiers never meet (an exact
 /// match, unlike the Windows keyboard hook, which eats superset combos), and one action may list a bind
-/// twice. The settings page refuses a recorded clash (ui/src/lib/keybindRules.js bindPairVerdict); both
-/// are tested against the "pair" lines of Tests/fixtures/mac_keybind_cases.txt.
-public enum BindPair: String { case apart, clash }
+/// twice. The three toggles (Inspect, Hide pointer, Anchor to centre) may share an exact combo: one
+/// press toggles all of them (Windows #632, `toggleRiders`). The settings page refuses a recorded clash
+/// (ui/src/lib/keybindRules.js bindPairVerdict); both are tested against the "pair" lines of
+/// Tests/fixtures/mac_keybind_cases.txt.
+public enum BindPair: String { case apart, share, clash }
+
+/// The actions that toggle on a press and may share one combo. In `Action` order: the first on a
+/// shared combo is the one the tap fires (the leader).
+public let toggleActions: [Action] = [.inspect, .hideCursor, .anchor]
 
 public func bindPairVerdict(_ a: Action, _ ba: Bind, _ b: Action, _ bb: Bind) -> BindPair {
-    a != b && ba.trigger != .none && ba == bb ? .clash : .apart
+    guard a != b && ba.trigger != .none && ba == bb else { return .apart }
+    return toggleActions.contains(a) && toggleActions.contains(b) ? .share : .clash
+}
+
+/// The toggles that ride on `leader`'s press: every other toggle with one of the leader's binds. The tap
+/// fires only the leader (the first in `Action` order); each rider then takes the leader's NEW state, as
+/// on Windows (shared_toggles.h), so they stay in step even after one was switched off on its own.
+public func toggleRiders(of leader: Action, in binds: [Action: [Bind]]) -> [Action] {
+    guard toggleActions.contains(leader) else { return [] }
+    let mine = Set(binds[leader] ?? [])
+    return toggleActions.filter { $0 != leader && !(binds[$0] ?? []).filter { $0.trigger != .none && mine.contains($0) }.isEmpty }
 }

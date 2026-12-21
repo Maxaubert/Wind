@@ -4,7 +4,7 @@
 # rule sets cannot drift. "invalid" means parseBind cannot read the text.
 # Verdicts: ok, empty, mousebutton, modifier, needsmod, cmdalone, opttypes, invalid.
 # Lines starting "pair" are clash cases (bindPairVerdict in both): "pair <action> <bind> <action> <bind>
-# <verdict>", actions as Config names (zoomIn, ..., hideCursor, quit), verdicts apart or clash.
+# <verdict>", actions as Config names (zoomIn, ..., hideCursor, anchor, quit), verdicts apart, share or clash.
 
 # The defaults (Config.swift) are all allowed.
 ctrl+opt+left ok
@@ -158,11 +158,17 @@ ctrl+shift+1 ok
 pair zoomIn ctrl+opt+equal zoomOut ctrl+opt+equal clash
 pair zoomOut opt+ctrl+equal zoomIn ctrl+opt+equal clash
 pair zoomIn mouse4 inspect mouse4 clash
-pair hideCursor shift+mouse3 inspect shift+mouse3 clash
 pair quickZoom f13 hideCursor f13 clash
 pair panLeft ctrl+opt+left zoomIn ctrl+opt+left clash
 pair hideCursor cmd+escape quit cmd+esc clash
-pair inspect ctrl+opt+i hideCursor CONTROL+OPTION+I clash
+# The three toggles (Inspect, Hide pointer, Anchor to centre) may share a combo: one press toggles all (Windows #632).
+pair hideCursor shift+mouse3 inspect shift+mouse3 share
+pair inspect ctrl+opt+i hideCursor CONTROL+OPTION+I share
+pair anchor f13 hideCursor f13 share
+pair inspect ctrl+opt+a anchor opt+ctrl+a share
+pair anchor f13 zoomIn f13 clash
+pair quit cmd+escape anchor cmd+esc clash
+pair anchor mouse4 inspect shift+mouse4 apart
 # Modifiers must match exactly, so a superset or subset combo never meets (unlike the Windows hook).
 pair zoomIn f13 zoomOut shift+f13 apart
 pair zoomIn ctrl+opt+equal zoomOut ctrl+opt+shift+equal apart

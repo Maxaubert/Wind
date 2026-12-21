@@ -85,6 +85,9 @@ test('findBindClash names the action already on a combo', () => {
   const cfg = { zoomIn: 'mouse4,ctrl+opt+equal', inspect: 'ctrl+opt+i', panLeft: 'ctrl+opt+left' };
   assert.equal(findBindClash(cfg, 'zoomOut', parseBind('opt+ctrl+equal')), 'Zoom in');
   assert.equal(findBindClash(cfg, 'hideCursor', parseBind('ctrl+opt+left')), 'Pan left');
+  // The toggles may share a combo (Windows #632): no clash among them, a clash with anything else.
+  assert.equal(findBindClash({ ...cfg, inspect: 'ctrl+opt+i', hideCursor: 'ctrl+opt+i' }, 'anchor', parseBind('ctrl+opt+i')), null);
+  assert.equal(findBindClash(cfg, 'anchor', parseBind('mouse4')), 'Zoom in');
   assert.equal(findBindClash(cfg, 'zoomIn', parseBind('mouse4')), null);          // its own row
   assert.equal(findBindClash(cfg, 'zoomOut', parseBind('shift+mouse4')), null);   // exact modifiers only
   assert.equal(findBindClash(cfg, 'inspect', parseBind('cmd+escape')), 'Quit Wind');   // the default quit

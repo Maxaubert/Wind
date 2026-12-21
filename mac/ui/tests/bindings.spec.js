@@ -141,11 +141,17 @@ test.describe('the Hotkeys page', () => {
   test('a combination another action uses is refused and the box keeps listening', async ({ page }) => {
     const r = row(page, 'hideCursor');
     await r.getByRole('button', { name: 'Set Hide pointer key' }).click();
-    await page.keyboard.press('Control+Alt+KeyI');   // Inspect's key in this mock
-    await expect(r.locator('.refusal')).toHaveText('⌃⌥I is already used by Inspect mode. Press another, or change Inspect mode first.');
+    await page.keyboard.press('Control+Alt+Equal');   // Zoom in's key in this mock
+    await expect(r.locator('.refusal')).toHaveText('⌃⌥= is already used by Zoom in. Press another, or change Zoom in first.');
     await r.locator('.ghost').click({ button: 'middle' });
     await expect(r.locator('.refusal')).toHaveCount(0);
     await expect.poll(() => live(page, 'hideCursor')).toBe('mouse2');
+    // The toggles may share a key (Windows #632): Anchor to centre takes Inspect's key.
+    const a = row(page, 'anchor');
+    await a.getByRole('button', { name: 'Set Anchor to centre key' }).click();
+    await page.keyboard.press('Control+Alt+KeyI');   // Inspect's key in this mock
+    await expect(a.locator('.refusal')).toHaveCount(0);
+    await expect.poll(() => live(page, 'anchor')).toBe('ctrl+opt+i');
     // Cmd+Esc is Quit Wind's, though Quit has no row; and Zoom out may not take Zoom in's button.
     const z = row(page, 'zoomOut');
     await z.locator('.kchg').first().click();

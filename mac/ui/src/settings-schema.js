@@ -70,6 +70,10 @@ export const groups = [
           desc: 'Hide or show the pointer while zoomed', def: '' },
         { key: 'inspect', type: 'keybind', max: 1, label: 'Inspect mode', keywords: ['freeze', 'frozen', 'crosshair', 'tooltip', 'hover', 'look around', 'reticle', 'lock cursor', 'cursor lock', 'hotkey', 'shortcut', 'key'],
           desc: 'Freeze the pointer so you can look around', def: '' },
+        // Anchor to centre (Windows #512): a scope for mouselook games. Toggles; the pointer stays free.
+        // It may share Hide pointer's or Inspect's key: one press toggles all of them (Windows #632).
+        { key: 'anchor', type: 'keybind', max: 1, label: 'Anchor to centre', keywords: ['anchor', 'scope', 'sniper', 'aim', 'crosshair', 'centre', 'center', 'middle', 'fixed', 'lock view', 'freeze view', 'stop moving', 'still', 'game', 'shooter', 'fps', 'toggle', 'hotkey', 'shortcut', 'key'],
+          desc: 'Keep the zoomed view on the middle of the screen', def: '' },
         // Quit Wind (cmd+escape) has no row (owner 2026-11-03); the bind still works and stays in config.json.
       ] },
     ] },

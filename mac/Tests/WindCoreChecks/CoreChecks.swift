@@ -695,3 +695,48 @@ struct MenuPanelTests {
         expect(r.samples.isEmpty)
     }
 }
+
+/// Anchor to centre (Windows #512) and the toggles that share a combo (Windows #632).
+struct AnchorTests {
+    func fixedCentreIsTheScreenCentre() {
+        let s = Sz(1920, 1080)
+        for lv in [1.0, 1.5, 4, 30, 64] { expect(fixedViewCentre(level: lv, screen: s) == Pt(960, 540)) }
+        expect(fixedViewCentre(level: 3, screen: Sz(1736, 1133)) == Pt(868, 566.5))
+    }
+
+    func anchorAppliesOnlyZoomedAndNotInInspect() {
+        expect(anchorEffective(on: true, level: 4, inspect: false))
+        expect(!anchorEffective(on: true, level: 1, inspect: false))      // at 1x it waits for the next zoom
+        expect(!anchorEffective(on: true, level: 4, inspect: true))       // Inspect wins
+        expect(!anchorEffective(on: false, level: 4, inspect: false))
+    }
+
+    func viewEdgeIsNoLockEvidence() {
+        let s = Sz(1920, 1080), c = Pt(960, 540)   // 4x: the view shows 720..1200 x 405..675
+        expect(!nearViewEdge(Pt(960, 540), centre: c, level: 4, screen: s, margin: 2))
+        expect(nearViewEdge(Pt(720, 540), centre: c, level: 4, screen: s, margin: 2))
+        expect(nearViewEdge(Pt(1199, 540), centre: c, level: 4, screen: s, margin: 2))
+        expect(nearViewEdge(Pt(960, 406), centre: c, level: 4, screen: s, margin: 2))
+        expect(nearViewEdge(Pt(960, 674), centre: c, level: 4, screen: s, margin: 2))
+        expect(!nearViewEdge(Pt(1190, 660), centre: c, level: 4, screen: s, margin: 2))
+    }
+
+    func togglesShareACombo() throws {
+        let c = try Config.load(from: Data(#"{"inspect": ["ctrl+opt+i"], "hideCursor": ["ctrl+opt+i"], "anchor": ["CONTROL+OPTION+I"]}"#.utf8))
+        let (b, problems) = c.binds()
+        expect(problems.isEmpty)
+        expect(toggleRiders(of: .inspect, in: b) == [.hideCursor, .anchor])
+        // The router fires the first toggle in Action order: Inspect leads.
+        var r = InputRouter(); r.setBinds(b)
+        expect(r.triggerDown(.key(0x22), mods: [.ctrl, .opt]) == (true, .down(.inspect)))
+        // Hide and anchor alone on one key: Hide leads, the anchor rides.
+        let h = try Config.load(from: Data(#"{"hideCursor": ["f13"], "anchor": ["f13"], "inspect": ["ctrl+opt+i"]}"#.utf8)).binds().binds
+        expect(toggleRiders(of: .hideCursor, in: h) == [.anchor])
+        expect(toggleRiders(of: .inspect, in: h).isEmpty)
+        // Not toggles: a clash, never a rider.
+        let z = try Config.load(from: Data(#"{"zoomIn": ["f14"], "anchor": ["f14"]}"#.utf8))
+        expect(z.binds().problems == ["anchor: \"f14\" is also zoomIn's bind, so only zoomIn gets it"])
+        expect(toggleRiders(of: .zoomIn, in: z.binds().binds).isEmpty)
+        expect(Config().anchor.isEmpty)
+    }
+}

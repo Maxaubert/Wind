@@ -70,7 +70,7 @@ export function checkBindText(text) {
 export const BIND_KEYS = [
   ['zoomIn', 'Zoom in'], ['zoomOut', 'Zoom out'], ['quickZoom', 'Quick zoom'],
   ['panLeft', 'Pan left'], ['panRight', 'Pan right'], ['panUp', 'Pan up'], ['panDown', 'Pan down'],
-  ['inspect', 'Inspect mode'], ['hideCursor', 'Hide pointer'],
+  ['inspect', 'Inspect mode'], ['hideCursor', 'Hide pointer'], ['anchor', 'Anchor to centre'],
 ];
 export const splitBinds = (v) => String(v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -98,9 +98,12 @@ export function droppedBinds(cfg) {
 // Two actions on one combo (Binds.swift bindPairVerdict; both tested against the fixture's "pair" lines).
 // The tap fires only the first action whose bind matches the trigger and EXACTLY the held modifiers, so
 // the other one would never fire: a clash. Different modifiers never meet, and one action may repeat a bind.
+// The three toggles may share a combo: one press toggles all of them (Windows #632, toggleRiders).
+const TOGGLES = new Set(['inspect', 'hideCursor', 'anchor']);
 export function bindPairVerdict(a, ba, b, bb) {
   if (a === b || (ba.key === undefined && ba.mouse === undefined)) return 'apart';
-  return formatBind(ba) === formatBind(bb) ? 'clash' : 'apart';
+  if (formatBind(ba) !== formatBind(bb)) return 'apart';
+  return TOGGLES.has(a) && TOGGLES.has(b) ? 'share' : 'clash';
 }
 // Every action bind Settings can meet: the rows, plus Quit (not on the page; Config.swift's default).
 const QUIT_DEFAULT = 'cmd+escape';
