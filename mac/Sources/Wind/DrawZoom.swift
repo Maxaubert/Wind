@@ -13,7 +13,9 @@ import WindCore
 //   zoom only takes whole desktop points).
 // - macOS is never zoomed, so the pointer moves at its own 1x speed: no speed compensation, no
 //   placement carries, warps are exact.
-// - The overlay is left out of its own capture (by window), so ordinary screenshots still show it.
+// - The overlay is left out of its own capture (by window), and out of every other app's capture too
+//   (sharingType none, like Windows' WDA_EXCLUDEFROMCAPTURE): screenshots and agents that operate the
+//   computer by screenshots (ChatGPT's Skydive) see the unzoomed desktop, as with Transform and Backdrop.
 // Costs: about one frame of extra content latency (measured: frames reach Wind 1-2 ms after
 // WindowServer composites them), Screen Recording permission, more GPU work.
 //
@@ -58,6 +60,24 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private(set) var handoverAbove: Int?
 
     private var window: NSWindow?
+    /// The overlay is left out of other apps' screen capture (`sharingType = .none`): `screencapture` and
+    /// ScreenCaptureKit (screenshots, AI agents that operate the computer from screenshots, ChatGPT's
+    /// Skydive) get the unzoomed desktop, as on Windows (WDA_EXCLUDEFROMCAPTURE) and as with Transform and
+    /// Backdrop here (measured on macOS 27, 2026-12-21). A CGDisplayStream still sees it. Test builds keep it
+    /// capturable with WIND_DRAW_CAPTURABLE=1 (scripts/windtest.py sets it: the ground-truth tools read the
+    /// zoomed screen through the overlay) and switch it live with the `drawshare` command.
+    nonisolated(unsafe) static var hiddenFromCapture: Bool = {
+        #if WIND_TEST_CHANNEL
+        return ProcessInfo.processInfo.environment["WIND_DRAW_CAPTURABLE"] != "1"
+        #else
+        return true
+        #endif
+    }()
+    /// Applies `hiddenFromCapture` to the overlay (main thread).
+    func setHiddenFromCapture(_ on: Bool) {
+        DrawZoom.hiddenFromCapture = on
+        window?.sharingType = on ? .none : .readOnly
+    }
     private let image = CALayer()
     /// Wind's own pass (render scaling xBR) draws here instead of `image`.
     private let metal = CAMetalLayer()
@@ -756,6 +776,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         w.isReleasedWhenClosed = false
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         w.canHide = false   // see WindCursor
+        w.sharingType = DrawZoom.hiddenFromCapture ? .none : .readOnly   // other apps' captures get the unzoomed desktop
         let v = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
         v.wantsLayer = true
         v.layer?.backgroundColor = NSColor.black.cgColor

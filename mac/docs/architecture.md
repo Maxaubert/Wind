@@ -924,10 +924,22 @@ through) and macOS zoom itself are not involved (research/wind-mac/re/2026-11-02
   shown and the system cursor not reading as the transparent one (so a refused set counts as visible).
   `scripts/e2e_hover.py`: banner, SwiftUI and AppKit hover and a click-through, every engine and cursor
   (zoom with Wind's cursor at 3x reported as KNOWN). Main failed it in render and zoom/wind at 3x.
-- **Capture**: the overlay window is excluded from its own stream (`excludingWindows`), so normal
-  screenshots still show it (useful for testing). Frames come only when the screen changes;
+- **Capture**: the overlay window is excluded from its own stream (`excludingWindows`). Frames come only when the screen changes;
   measured delivery 1-2 ms after WindowServer composites them, so content is about one frame later
   than with macOS's zoom. Wind's CPU while panning: ~7% (2.5% with macOS's zoom).
+- **Hidden from other apps' captures** (2026-12-21, like Windows' `WDA_EXCLUDEFROMCAPTURE`): the overlay has
+  `sharingType = .none` (`DrawZoom.hiddenFromCapture`), so `screencapture` and ScreenCaptureKit in another
+  process get the unzoomed desktop, as with Transform and Backdrop. Why: agents that operate the computer
+  from screenshots (ChatGPT's Skydive) saw the zoomed image and clicked in the wrong places. Measured on
+  macOS 27 (Darwin 27.2) with a magenta window at the overlay's level: `.none` left it out of `screencapture`
+  and of `SCScreenshotManager`/`SCStream` (with or without the cursor); a `CGDisplayStream`
+  (`tools/cursorchurn/dispcap`) still shows it, so no SkyLight tag was needed. Wind's own capture already
+  excluded the overlay and is unchanged; Wind's own screenshots (`WindShot`) leave it out as before.
+  Test builds keep it capturable with `WIND_DRAW_CAPTURABLE=1`, which `scripts/windtest.py` sets for direct
+  launches (cursor_truth, viewcap, probecap, scaling and the like read the zoomed screen through the
+  overlay); the `drawshare hidden|shown` command switches it live. `e2e_draw.py` checks the shipped state:
+  Wind's test card at 4x, captured by both from another process, matches the 1x capture, while the overlay
+  still draws; and capturable, both captures show the zoom.
 - **Games**: Wind hides the cursor itself, so "hidden" cannot tell a game; in this engine a game is a
   pointer that does not move at all for 6 ticks while raw counts come (away from edges).
 - **Permission**: Screen Recording. Tests start the test build directly from the shell so it
