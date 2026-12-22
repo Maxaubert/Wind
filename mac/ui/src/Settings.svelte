@@ -28,8 +28,21 @@
   import { search } from '$shared/search/search.js';
   import UpdateButton from '$shared/update/UpdateButton.svelte';
   import UpdatePanel from '$shared/update/UpdatePanel.svelte';
-  import { update, check as checkUpdate, listen as listenUpdate, useBridge } from '$shared/update/update.svelte.js';
+  import { update, check as checkUpdate, listen as listenUpdate, useBridge, installFailed } from '$shared/update/update.svelte.js';
+  // The shared update protocol (as Windows): with canInstall, Download fetches, checks and swaps in a Developer ID
+  // release (Sources/Wind/Updater.swift), and Restart to update quits and relaunches Wind.
   useBridge({ post, onMessage, windowControl });
+  // The panel's words for how the Mac installs (the defaults are Windows' admin prompt and Setup).
+  const UPDATE_TEXT = {
+    ready: 'It is checked and in place. Restart to update opens it now; otherwise Wind opens it the next time it starts.',
+    starting: 'Wind is restarting.',
+    installing: (v) => `Wind quits and opens ${v}.`,
+    fails: {
+      mismatch: ['The download was not used', "It was not the file GitHub published, or not signed by Wind's developer."],
+      disk: ['Wind could not put the update in place', 'Check that the disk has room and Wind can write to its folder, then try again.'],
+      start: ['Wind did not restart', 'Wind could not start its restart helper. Try again.'],
+    },
+  };
 
   // Replaced at build time with ../VERSION (vite.config.js); empty in tests.
   const VERSION = typeof __WIND_VERSION__ === 'string' ? __WIND_VERSION__ : '';
@@ -100,8 +113,11 @@
       const s = await getSession();
       apply(s);
       loaded = true;
-      // Opened by the startup update check (AppDelegate.startupUpdateCheck): show the update panel at once.
-      if (s.openUpdate) checkUpdate(true);
+      // Opened by the startup update check (AppDelegate.startupUpdateCheck, "check"): show the update panel at
+      // once; after a restart to update that did not install ("failed:<version>") the panel says so.
+      const o = String(s.openUpdate || '');
+      if (o.startsWith('failed:')) installFailed(o.slice(7));
+      else if (o) checkUpdate(true);
       getMacStatus().then((m) => { mac = m; });
       // Start on the page: focus the page region, named after its heading, unless the user already put focus somewhere.
       await tick();
@@ -217,7 +233,7 @@
   </div>
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
 
-  {#if update.open}<UpdatePanel version={VERSION || '0.9.3'} hint={'Download opens the release page. Get Wind-mac-' + update.version + '.zip there, unzip it and move Wind.app to Applications.'} />{/if}
+  {#if update.open}<UpdatePanel version={VERSION || '0.9.3'} {...UPDATE_TEXT} hint={'Download opens the release page. Get Wind-mac-' + update.version + '.zip there, unzip it and move Wind.app to Applications.'} />{/if}
 
   {#if writeError}
     <Prompt id="wr" title="Couldn't save the setting"

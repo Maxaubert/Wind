@@ -114,6 +114,10 @@ enum Stall {
 /// While Wind is alive this process does nothing; when Wind dies (crash, kill -9) it puts the
 /// zoom back to 1x, the mice's speed and the display colours back, so a crash never leaves the screen zoomed.
 enum Watchdog {
+    /// The running guard's pid (0 when it did not start): the update's relaunch helper waits for it too,
+    /// so the old guard never puts saved mouse speeds back under the new Wind.
+    nonisolated(unsafe) static var pid: Int32 = 0
+
     static func spawn() {
         let p = Process()
         // A copy named WindGuard (scripts/build.sh): `pkill -x Wind` or killall must not take the
@@ -122,7 +126,7 @@ enum Watchdog {
         p.executableURL = FileManager.default.isExecutableFile(atPath: guardURL.path)
             ? guardURL : URL(fileURLWithPath: CommandLine.arguments[0])
         p.arguments = ["--watchdog", String(getpid())]
-        do { try p.run() } catch { Log.error("watchdog spawn failed: \(error)") }
+        do { try p.run(); pid = p.processIdentifier } catch { Log.error("watchdog spawn failed: \(error)") }
     }
 
     static func run(parent: pid_t) -> Never {

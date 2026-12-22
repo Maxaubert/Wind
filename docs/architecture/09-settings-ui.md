@@ -202,6 +202,12 @@ Installing an update (#655, 0.35.0). `updateInfo` carries `canInstall` when the 
 - Without `canInstall`, Download sends `openRelease`, and the host opens the release page built from the
   version number only.
 
+Wind for Mac speaks the same protocol (`mac/Sources/Wind/Updater.swift`, `mac/docs/architecture.md`, In-app
+update and signing): its `downloadUpdate` also checks the signature and swaps the app bundle before `updateReady`,
+and its `installUpdate` only quits and relaunches; `updatePending` in its defaults plays the part of
+`update.pending`. The words that differ (the ready, restarting and failure lines) are `UpdatePanel.svelte` props
+whose defaults are the Windows text.
+
 `updateTest=1` (a UI-only key, never written by Wind or Setup) answers `test`: a pretend update whose
 download plays in the page; Restart to update only restarts Wind. A dev build (`WIND_DEV=1 build.bat ...`)
 reads `update.feed.json` next to the ini in place of GitHub and may install alpha releases, for testing an

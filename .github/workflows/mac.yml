@@ -2,8 +2,13 @@
 # Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
 # Wind for Mac (mac/): checks on every PR and push that touches it, and on main the release
 # mac-v<version> (mac/VERSION) with Wind-mac-<version>.zip. Never the repo's "latest" release, so
-# releases/latest/download/Wind-Setup-x64.exe keeps serving the Windows installer. Unsigned (ad hoc)
-# until there is an Apple Developer ID: the notes say how to open it.
+# releases/latest/download/Wind-Setup-x64.exe keeps serving the Windows installer.
+# Signing: with the secrets MAC_CERT_P12 (base64 .p12 of the Developer ID Application certificate and its
+# key), MAC_CERT_PASSWORD and notarization credentials (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 base64; or
+# APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD), main builds are Developer ID signed, notarized and stapled
+# (scripts/release.sh), and the notes carry `<!-- wind-mac-signing: developer-id -->`, which lets Wind
+# install the update itself (Sources/WindCore/UpdateCheck.swift). Without them: ad hoc, as before, and the
+# notes say how to open it. PR builds are always ad hoc (no secrets, no notarization wait).
 name: mac
 
 on:
@@ -55,8 +60,65 @@ jobs:
           npm run test:rules
           npx playwright install --with-deps webkit chromium
           npx playwright test
+      # A temporary keychain with the Developer ID certificate, only when every secret is there.
+      - name: Signing identity
+        id: sign
+        if: github.event_name != 'pull_request'
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          asc=0; appleid=0
+          [[ -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" && -n "$ASC_KEY_P8" ]] && asc=1
+          [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_PASSWORD" ]] && appleid=1
+          if [[ -z "$MAC_CERT_P12" || -z "$MAC_CERT_PASSWORD" || ( $asc == 0 && $appleid == 0 ) ]]; then
+            echo "no complete signing secrets: this release is ad hoc signed"
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/wind-sign.keychain-db"
+          kcpw=$(openssl rand -hex 24)
+          echo "::add-mask::$kcpw"
+          security create-keychain -p "$kcpw" "$kc"
+          echo "keychain=$kc" >> "$GITHUB_OUTPUT"   # now, so the clean-up step removes it even if a later line fails
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          printf '%s' "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/wind-cert.p12"
+          security import "$RUNNER_TEMP/wind-cert.p12" -k "$kc" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/wind-cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          id=$(security find-identity -v -p codesigning "$kc" | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
+          if [[ -z "$id" ]]; then echo "MAC_CERT_P12 holds no Developer ID Application identity"; exit 1; fi
+          echo "identity=$id" >> "$GITHUB_OUTPUT"
+          if [[ $asc == 1 ]]; then
+            printf '%s' "$ASC_KEY_P8" | base64 --decode > "$RUNNER_TEMP/wind-notary.p8"
+            echo "notary=asc" >> "$GITHUB_OUTPUT"
+          else
+            echo "notary=appleid" >> "$GITHUB_OUTPUT"
+          fi
+          echo "signing as $id"
       - name: Build the release zip
+        env:
+          WIND_RELEASE_IDENTITY: ${{ steps.sign.outputs.identity }}
+          WIND_KEYCHAIN: ${{ steps.sign.outputs.keychain }}
+          WIND_NOTARY_KEY: ${{ steps.sign.outputs.notary == 'asc' && format('{0}/wind-notary.p8', runner.temp) || '' }}
+          WIND_NOTARY_KEY_ID: ${{ steps.sign.outputs.notary == 'asc' && secrets.ASC_KEY_ID || '' }}
+          WIND_NOTARY_ISSUER: ${{ steps.sign.outputs.notary == 'asc' && secrets.ASC_ISSUER_ID || '' }}
+          WIND_NOTARY_APPLE_ID: ${{ steps.sign.outputs.notary == 'appleid' && secrets.APPLE_ID || '' }}
+          WIND_NOTARY_TEAM_ID: ${{ steps.sign.outputs.notary == 'appleid' && secrets.APPLE_TEAM_ID || '' }}
+          WIND_NOTARY_PASSWORD: ${{ steps.sign.outputs.notary == 'appleid' && secrets.APPLE_APP_PASSWORD || '' }}
         run: scripts/release.sh
+      - name: Remove the signing keychain
+        if: always() && steps.sign.outputs.keychain != ''
+        run: |
+          security delete-keychain "${{ steps.sign.outputs.keychain }}" || true
+          rm -f "$RUNNER_TEMP/wind-notary.p8" "$RUNNER_TEMP/wind-cert.p12"
       - name: Publish or refresh mac-v<version>
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -68,6 +130,12 @@ jobs:
           tag="mac-v$v"
           zip="dist/Wind-mac-$v.zip"
           sha=$(shasum -a 256 "$zip" | cut -d' ' -f1)
+          signing=$(cat dist/signing.txt)   # scripts/release.sh: developer-id or adhoc
+          if [[ "$signing" == developer-id ]]; then
+            install="**Install:** unzip, move Wind.app to Applications and open it. It is signed with Apple Developer ID and notarized by Apple, so macOS opens it without a warning. Later versions install from Wind's Settings (About, Check for updates) and keep its permissions."
+          else
+            install="**Install:** unzip, move Wind.app to Applications, then right-click it and choose Open (this build is not signed with an Apple Developer ID, so macOS asks once). If macOS still refuses, run \`xattr -dr com.apple.quarantine /Applications/Wind.app\`."
+          fi
           cat > notes.md <<NOTES
           Wind for Mac $v: fullscreen magnifier for macOS. Tested on macOS 27 on Apple silicon.
 
@@ -75,10 +143,11 @@ jobs:
 
           __WHATS_NEW__
 
-          **Install:** unzip, move Wind.app to Applications, then right-click it and choose Open (it is not signed with an Apple Developer ID yet, so macOS asks once). If macOS still refuses, run \`xattr -dr com.apple.quarantine /Applications/Wind.app\`.
+          $install
           Wind then asks for Accessibility (needed to zoom), and the Render engine asks for Screen Recording.
 
           SHA-256 of Wind-mac-$v.zip: \`$sha\` (commit ${GITHUB_SHA::7}).
+          <!-- wind-mac-signing: $signing -->
           NOTES
           NEW="$new" python3 -c "import os; s=open('notes.md').read(); open('notes.md','w').write(s.replace('__WHATS_NEW__', os.environ['NEW']))"
           if gh release view "$tag" >/dev/null 2>&1; then

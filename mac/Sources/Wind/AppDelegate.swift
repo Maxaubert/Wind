@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installSignalHandlers()
         HIDGain.restoreSaved()
         Watchdog.spawn()
+        Updater.cleanUpAfterUpdate()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = AppDelegate.statusIcon()
         statusItem.button?.imagePosition = .imageLeading
@@ -67,7 +68,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             permissionAskedAt = Date()
         }
         tryStart(prompt: !setup)
+        // A restart to update that did not install (the relaunch helper put this version back): Settings
+        // says so, with Try again (as Windows' WindTray with --update-failed).
+        let failedUpdate = Updater.takeFailedUpdate()
         if setup { showSettings(onboard: true) }
+        else if let v = failedUpdate {
+            #if WIND_TEST_CHANNEL
+            SettingsWindowController.testOffscreen = true   // scripts/e2e_update.py: never on the owner's screen
+            #endif
+            showSettings(onboard: false, openUpdate: "failed:" + v)
+        }
         #if !WIND_TEST_CHANNEL
         // Test builds never ask GitHub at launch: no network and no window of their own during a suite.
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.startupUpdateCheck() }
@@ -85,7 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let stamp = UpdateCheck.startupStamp(version: version, day: Updater.today(), last: d.string(forKey: Updater.shownKey)) else { return }
             d.set(stamp, forKey: Updater.shownKey)
             Log.info("update check: \(version) available, opening Settings")
-            self.showSettings(onboard: false, openUpdate: true)
+            self.showSettings(onboard: false, openUpdate: "check")
         }
     }
 
@@ -351,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() { showSettings(onboard: false) }
 
-    func showSettings(onboard: Bool, openUpdate: Bool = false) {
+    func showSettings(onboard: Bool, openUpdate: String = "") {
         settingsWindow.onCapture = { [weak self] on in self?.mag.bindsSuspended = on }
         settingsWindow.runningEngine = { DrawZoom.enabled ? (DrawZoom.backdrop ? "backdrop" : "draw") : "zoom" }
         settingsWindow.macStatus = { [weak self] in self?.macStatusDict() ?? [:] }
@@ -505,6 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let p = Magnifier.pointer() ?? .zero
         let s: [String: Any] = [
             "started": started, "axTrusted": AXIsProcessTrusted(), "tap": mag.tapActive,
+            "version": Updater.current, "bundle": Bundle.main.bundleURL.path, "pid": Int(getpid()),
             "level": mag.level, "center": [mag.currentCenter.x, mag.currentCenter.y],
             "owner": "\(mag.viewOwner)", "locked": mag.isLocked, "inspect": mag.inspect,
             "anchored": mag.anchored, "anchorEff": mag.anchorEff,

@@ -3,6 +3,15 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version.
 
+## 0.11.0
+
+- New: Wind updates itself. Download in the update panel fetches the new version with a progress bar, checks that it is
+  the file GitHub published and that it is signed by Wind's developer, and puts it in place. Restart to update then
+  quits Wind and opens the new version, with your permissions kept. Nothing restarts until you choose to.
+- If the new version does not start, Wind puts the old one back and tells you the update did not install, with Try again.
+- Copies that are not signed with a Developer ID (and copies that macOS runs from a temporary place) still get the
+  release page from Download.
+
 ## 0.10.0
 
 - New: Anchor to centre. Its key keeps the zoomed view on the middle of the screen while the pointer moves freely,

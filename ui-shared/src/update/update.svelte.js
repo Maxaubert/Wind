@@ -16,7 +16,8 @@
 // phase: 'none' | 'checking' | 'uptodate' | 'error' | 'available' | 'downloading' | 'ready' | 'starting'
 //        | 'installing' | 'failed' | 'installfailed'
 // Each app hands over its bridge once with useBridge({ post, onMessage, windowControl }) before it checks.
-// Only the Windows host answers canInstall; the Mac's Download always opens the release page.
+// Both hosts speak this protocol. Wind for Mac (mac/Sources/Wind/Updater.swift) downloads, checks and swaps
+// the app bundle before updateReady; its installUpdate only quits and relaunches (docs: mac/docs/architecture.md).
 const noop = () => {};
 let bridge = { post: noop, onMessage: () => noop, windowControl: noop };
 export function useBridge(b) { bridge = { ...bridge, ...b }; }

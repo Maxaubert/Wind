@@ -8,8 +8,10 @@ import WindCore
 // The page talks to this host through window.webkit.messageHandlers.wind (page -> host) and
 // window.__windReceive(json) (host -> page); the message set follows WindConfig.exe's
 // (Windows src/config_ui/main.cpp), minus profiles and sessions (the Mac applies every change at once),
-// plus Mac messages (getMacStatus, macAction, captureBinds). Every change is written to config.json
-// through the app's save path and applies live.
+// plus Mac messages (getMacStatus, macAction, captureBinds). The update messages are Windows' own
+// (checkUpdate, openRelease, downloadUpdate, cancelDownload, installUpdate; answered with updateInfo,
+// updateProgress, updateReady, updateFailed, updateInstall; Updater.swift). Every change is
+// written to config.json through the app's save path and applies live.
 
 final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNavigationDelegate, NSWindowDelegate {
     private var window: NSWindow?
@@ -27,11 +29,12 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
     var macAction: ((String, String) -> Void)?
 
     /// Show the settings (or the first-run setup with `onboard`).
-    /// `openUpdate`: opened by the startup update check, so the page shows the update panel at once.
+    /// `openUpdate`: "check" when the startup update check opened Settings (the page shows the update panel
+    /// at once), "failed:<version>" after a restart to update that did not install, "" otherwise.
     func show(config: Config, save: @escaping (Config) -> Void, fixZoom: @escaping () -> Void, onboard: Bool = false,
-              openUpdate: Bool = false) {
+              openUpdate: String = "") {
         self.config = config; self.save = save; self.fixZoom = fixZoom
-        pendingOpenUpdate = openUpdate && !onboard
+        pendingOpenUpdate = onboard ? "" : openUpdate
         if onboard {
             resumeSetup = UserDefaults.standard.bool(forKey: SettingsWindowController.setupInProgressKey)
             onboarding = true
@@ -41,7 +44,8 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
         }
         if let w = window, let web {
             if onboard { load(web, onboard: true) }
-            else if pendingOpenUpdate { pendingOpenUpdate = false; send(["type": "showUpdate"]) }
+            else if pendingOpenUpdate == "check" { pendingOpenUpdate = ""; send(["type": "showUpdate"]) }
+            else if !pendingOpenUpdate.isEmpty { load(web, onboard: false) }   // "did not install": a fresh page says so
             present(w)
             return
         }
@@ -121,7 +125,7 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
 
     var isOpen: Bool { window?.isVisible == true }
     /// The next page load opens the update panel (used once: a reloaded page does not open it again).
-    private var pendingOpenUpdate = false
+    private var pendingOpenUpdate = ""
 
     private func load(_ web: WKWebView, onboard: Bool) {
         // First paint without a round trip: the page reads window.__windInit once (bridge.js getSession).
@@ -132,8 +136,8 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
         }
         let resume = onboard && resumeSetup
         let initJSON = json(["values": Self.values(config), "saved": Self.values(config), "runningModel": runningEngine(),
-                             "mac": macStatus(), "resume": resume, "openUpdate": pendingOpenUpdate && !onboard])
-        pendingOpenUpdate = false
+                             "mac": macStatus(), "resume": resume, "openUpdate": onboard ? "" : pendingOpenUpdate])
+        pendingOpenUpdate = ""
         let ucc = web.configuration.userContentController
         ucc.removeAllUserScripts()
         ucc.addUserScript(WKUserScript(source: "window.__windInit = \(initJSON);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -169,6 +173,13 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
         case "openIni": NSWorkspace.shared.open(Paths.config)
         case "checkUpdate": Updater.check { [weak self] msg in self?.send(msg) }
         case "openRelease": Updater.openRelease(s("version"))
+        case "downloadUpdate":
+            UpdateInstaller.shared.send = { [weak self] msg in self?.send(msg) }
+            UpdateInstaller.shared.download()
+        case "cancelDownload": UpdateInstaller.shared.cancel()
+        case "installUpdate":
+            UpdateInstaller.shared.send = { [weak self] msg in self?.send(msg) }
+            UpdateInstaller.shared.install()
         case "exportDiagnostics": exportDiagnostics()
         case "getMacStatus": pushMacStatus()
         case "macAction":
