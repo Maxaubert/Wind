@@ -6,6 +6,10 @@
 #ifndef WIND_TESTS
 #include <windows.h>
 #include <winhttp.h>
+#ifdef WIND_DEV
+#include "config_path.h"
+#include "ini_io.h"
+#endif
 #endif
 
 namespace wind {
@@ -100,36 +104,38 @@ static bool SkipValue(const std::string& s, size_t& i) {
     while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']') ++i;   // number, true, false, null
     return true;
 }
-// The size of the asset named `name` in the top-level "assets" array: each asset object is read key by
-// key at its own level, so nested objects (uploader) and their URLs cannot be mistaken for it.
-static long long AssetSize(const std::string& s, const std::string& name) {
+// One asset of the top-level "assets" array. Each asset object is read key by key at its own level, so
+// nested objects (uploader) and their URLs cannot be mistaken for it.
+struct Asset { std::string name, url, digest; long long size = -1; };
+static bool FindAsset(const std::string& s, const std::string& name, Asset& out) {
     const size_t key = s.find("\"assets\"");
-    if (key == std::string::npos) return 0;
+    if (key == std::string::npos) return false;
     size_t i = s.find(':', key);
-    if (i == std::string::npos) return 0;
+    if (i == std::string::npos) return false;
     ++i; SkipWs(s, i);
-    if (i >= s.size() || s[i] != '[') return 0;
+    if (i >= s.size() || s[i] != '[') return false;
     ++i;
     for (;;) {
         SkipWs(s, i);
-        if (i >= s.size() || s[i] != '{') return 0;   // the end of the array, or bad data
+        if (i >= s.size() || s[i] != '{') return false;   // the end of the array, or bad data
         ++i;
-        std::string assetName; long long size = -1;
+        Asset a;
         for (;;) {
             SkipWs(s, i);
             if (i < s.size() && s[i] == '}') { ++i; break; }
             std::string k;
-            if (!ReadJsonString(s, i, k)) return 0;
+            if (!ReadJsonString(s, i, k)) return false;
             SkipWs(s, i);
-            if (i >= s.size() || s[i] != ':') return 0;
+            if (i >= s.size() || s[i] != ':') return false;
             ++i; SkipWs(s, i);
-            if (k == "name" && i < s.size() && s[i] == '"') { if (!ReadJsonString(s, i, assetName)) return 0; }
-            else if (k == "size") { size = std::atoll(s.c_str() + i); if (!SkipValue(s, i)) return 0; }
-            else if (!SkipValue(s, i)) return 0;
+            std::string* str = k == "name" ? &a.name : k == "browser_download_url" ? &a.url : k == "digest" ? &a.digest : nullptr;
+            if (str && i < s.size() && s[i] == '"') { if (!ReadJsonString(s, i, *str)) return false; }
+            else if (k == "size") { a.size = std::atoll(s.c_str() + i); if (!SkipValue(s, i)) return false; }
+            else if (!SkipValue(s, i)) return false;
             SkipWs(s, i);
             if (i < s.size() && s[i] == ',') ++i;
         }
-        if (assetName == name && size > 0) return size;
+        if (a.name == name && a.size > 0) { out = a; return true; }
         SkipWs(s, i);
         if (i < s.size() && s[i] == ',') ++i;
     }
@@ -139,11 +145,63 @@ ReleaseInfo ParseLatestRelease(const std::string& json) {
     ReleaseInfo r;
     std::string tag, body;
     int v[3];
-    if (StringField(json, "tag_name", tag) && ParseVersion(tag, v))
+    if (StringField(json, "tag_name", tag) && ParseVersion(tag, v)) {
         r.version = std::to_string(v[0]) + "." + std::to_string(v[1]) + "." + std::to_string(v[2]);
+        r.tag = tag;
+    }
     if (StringField(json, "body", body)) r.whatsNew = WhatsNewSection(body);
-    r.installerBytes = AssetSize(json, "Wind-Setup-x64.exe");   // the installer with the stable name
+    // The release's own installer, named after its tag. Every push to main refreshes it in place
+    // (same version, new bytes), so its digest is read fresh with every check and never cached.
+    Asset a;
+    if (!r.tag.empty() && FindAsset(json, "Wind-Setup-x64-" + r.tag.substr(1) + ".exe", a)) {
+        r.installerBytes = a.size;
+        r.installerUrl = a.url;
+        r.installerSha256 = ParseSha256Digest(a.digest);
+    } else if (FindAsset(json, "Wind-Setup-x64.exe", a)) {
+        r.installerBytes = a.size;   // size only: Download then opens the release page
+    }
     return r;
+}
+
+std::string ParseSha256Digest(const std::string& digest) {
+    const std::string pre = "sha256:";
+    if (digest.size() != pre.size() + 64 || digest.compare(0, pre.size(), pre) != 0) return {};
+    std::string hex = digest.substr(pre.size());
+    for (char& c : hex) {
+        if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return {};
+    }
+    return hex;
+}
+
+// v<major>.<minor>.<patch>, digits only; with allowAlpha also v<ver>-alpha.<4 to 40 hex digits>.
+static bool TagOk(const std::string& tag, bool allowAlpha) {
+    int v[3];
+    if (tag.size() < 6 || tag[0] != 'v' || !ParseVersion(tag, v)) return false;
+    const std::string plain = "v" + std::to_string(v[0]) + "." + std::to_string(v[1]) + "." + std::to_string(v[2]);
+    if (tag == plain) return true;
+    const std::string alpha = plain + "-alpha.";
+    if (!allowAlpha || tag.compare(0, alpha.size(), alpha) != 0) return false;
+    const std::string sha = tag.substr(alpha.size());
+    if (sha.size() < 4 || sha.size() > 40) return false;
+    for (char c : sha) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+
+bool InstallerUrlOk(const std::string& url, const std::string& tag, bool allowAlpha) {
+    if (!TagOk(tag, allowAlpha)) return false;
+    return url == "https://github.com/Maxaubert/Wind/releases/download/" + tag + "/Wind-Setup-x64-" + tag.substr(1) + ".exe";
+}
+
+bool CanInstall(const ReleaseInfo& r, bool allowAlpha) {
+    return r.installerBytes > 0 && r.installerSha256.size() == 64 && InstallerUrlOk(r.installerUrl, r.tag, allowAlpha);
+}
+
+std::string PendingOutcome(const std::string& pending, const std::string& running) {
+    int a[3], b[3];
+    if (!ParseVersion(pending, a)) return {};
+    if (!ParseVersion(running, b)) return "failed";
+    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] ? "updated" : "failed";
 }
 
 std::string WhatsNewSection(const std::string& body) {
@@ -212,8 +270,9 @@ static std::string JsonStr(const std::string& s) {
     return o + "\"";
 }
 
-std::string UpdateInfoJson(const std::string& status, const std::string& current, const ReleaseInfo* rel) {
+std::string UpdateInfoJson(const std::string& status, const std::string& current, const ReleaseInfo* rel, bool canInstall) {
     std::string j = "{\"type\":\"updateInfo\",\"status\":" + JsonStr(status) + ",\"current\":" + JsonStr(current);
+    if (canInstall) j += ",\"canInstall\":true";
     if (rel) {
         char mb[32];
         std::snprintf(mb, sizeof mb, "%.1f", static_cast<double>(rel->installerBytes) / (1024.0 * 1024.0));
@@ -231,6 +290,16 @@ std::string UpdateInfoJson(const std::string& status, const std::string& current
 #ifndef WIND_TESTS
 bool FetchLatestRelease(std::string& json) {
     json.clear();
+#ifdef WIND_DEV
+    // Dev builds only (build.bat with WIND_DEV=1): update.feed.json next to the ini stands in for
+    // GitHub's answer, to test an update end to end against an alpha release. Never in a release.
+    {
+        std::wstring feed = ResolveIniPath();
+        feed = feed.substr(0, feed.find_last_of(L"\\/")) + L"\\update.feed.json";
+        if (ReadTextFileOk(feed, json, 0) && !json.empty()) return true;
+        json.clear();
+    }
+#endif
     bool ok = false;
     HINTERNET s = WinHttpOpen(L"Wind-Updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) return false;

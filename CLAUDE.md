@@ -156,6 +156,8 @@ Chapter numbers refer to `docs/architecture/NN-*.md`.
 - An unreadable ini is not a missing one (another process may be mid-replace). Read the live ini for
   a read-modify-write with `wind::ReadLiveIni` and stop when it fails; never write defaults over an
   existing file. See 08.
+- Wind updates itself (#655): the running Wind starts the NEXT version's Setup with `/UPDATE` and reads
+  `update.pending` after the restart. Keep both, and the installer asset name and digest, working. See 11.
 
 ## Toolchain and workflow
 - Visual Studio is a prerelease channel here; `build.bat` calls vswhere with `-all -prerelease`.

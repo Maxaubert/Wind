@@ -198,6 +198,16 @@ flowchart TD
   `tests/test_version.cpp` fails when `WIND_VERSION_STR` drifts from the three numbers.
 - Each release carries the installer twice: `Wind-Setup-x64-<ver>.exe` and the stable name
   `Wind-Setup-x64.exe`, so `releases/latest/download/Wind-Setup-x64.exe` always serves the newest.
+- **Wind updates itself from these assets (#655), and the running version starts the NEXT version's
+  Setup**, so these are a permanent contract; change them only with a fallback for older Winds:
+  - the asset name `Wind-Setup-x64-<tag without v>.exe` and GitHub's `digest` (sha256) on it; a release
+    without them falls back to opening the release page;
+  - the tag `v<major>.<minor>.<patch>`;
+  - Setup's `/UPDATE` switch: no pages but the copy screen, autostart kept, Wind started at the end and
+    after a failure (`installer/wind.nsi`);
+  - `update.pending` next to the ini: the version asked for, read by WindTray after the restart.
+  Test an update end to end with a dev build (`WIND_DEV=1`), `update.feed.json` next to the ini
+  pointing at an alpha release, and a version below the alpha's. See 09, Updates.
 - **What's new** (`CHANGELOG.md`, for the Mac `mac/CHANGELOG.md`): one section `## <version>` per
   version, in plain words for users. The release page shows it at the top; without a section for the
   current version nothing is released. `changelog.yml` checks every PR with `tools/changelog.ps1`: a

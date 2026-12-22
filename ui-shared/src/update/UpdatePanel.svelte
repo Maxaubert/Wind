@@ -1,18 +1,29 @@
 <!-- Copyright (c) 2026 Max Aubert. All rights reserved.
      Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary -->
 <script>
-  // The update panel (warm glow header, picked 2026-12-20): what's new with Cancel and Install, then the
-  // install with a progress bar, then Later and Restart. Wind never restarts by itself.
+  // The update panel (warm glow header, picked 2026-12-20): what's new with Later and Download, then the
+  // download with a progress bar, then Later and Restart to update. Wind never restarts by itself: Setup
+  // runs only on Restart to update, and starts Wind again when it is done (#655).
   // Icons: flame = new, bolt = faster, wrench = fixed (owner, 2026-12-20). Coloured SVG, no emojis.
   import { dialog } from '$shared/lib/dialog.js';
-  import { update, hide, install, cancelInstall, restart, check, download } from './update.svelte.js';
-  // hint: the line under a real update, saying what to get from the release page (each app's own file).
+  import { update, hide, install, cancelDownload, check, download, retry } from './update.svelte.js';
+  // hint: the line under a release Wind cannot install itself, saying what to get from the release page.
   const { version: from = '', hint = 'Download opens the release page.' } = $props();
 
   const count = (k) => update.notes.filter((n) => n.kind === k).length;
-  const STEPS = ['Downloading', 'Checking the download', 'Installing'];
-  const mb = $derived((Math.min(update.p / 0.55, 1) * update.sizeMb).toFixed(1));
-  const canClose = $derived(update.phase !== 'installing');
+  const MB = 1024 * 1024;
+  const totalMb = $derived(update.total ? (update.total / MB).toFixed(1) : String(update.sizeMb));
+  const gotMb = $derived((update.got / MB).toFixed(1));
+  const verifying = $derived(update.phase === 'downloading' && update.p >= 1);
+  // While Setup is starting or running there is nothing to cancel, so the panel stays.
+  const canClose = $derived(!['starting', 'installing'].includes(update.phase));
+  const FAIL = {
+    net: ['The download failed', 'GitHub did not answer. Check the internet connection and try again.'],
+    mismatch: ['The download did not match', 'The file was not the one GitHub published, so it was not used.'],
+    disk: ['The download could not be saved', 'Check that the disk has room and try again.'],
+    start: ['Setup did not start', 'Wind could not start the installer. Try again.'],
+  };
+  const fail = $derived(FAIL[update.reason] || FAIL.net);
 </script>
 
 {#snippet flame(size = 16)}
@@ -43,39 +54,31 @@
         {/each}
       </ul>
       <p class="meta">From {from}{update.sizeMb ? ' · ' + update.sizeMb + ' MB' : ''}</p>
-      {#if update.test || update.installable}
-        <div class="btns">
-          <button type="button" class="chip" onclick={hide}>Cancel</button>
-          <button type="button" class="chip primary" data-autofocus onclick={() => install()}>Install</button>
-        </div>
-      {:else}
-        <!-- A real update Wind cannot install itself (Windows; a Mac release without Developer ID): the release page opens. -->
-        <p class="meta">{hint}</p>
-        <div class="btns">
-          <button type="button" class="chip" onclick={hide}>Later</button>
-          <button type="button" class="chip primary" data-autofocus onclick={download}>Download</button>
-        </div>
-      {/if}
-    {:else if update.phase === 'installing'}
-      <h2 id="upd-t" class="plain">Updating Wind</h2>
-      <p class="sub">{from} → {update.version}</p>
-      <div class="bar" role="progressbar" aria-label="Update progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(update.p * 100)}>
-        <i style:width={update.p * 100 + '%'}></i>
-      </div>
-      <div class="stat"><span>{STEPS[update.step]}</span><span>{update.step === 0 ? mb + ' of ' + update.sizeMb + ' MB' : Math.round(update.p * 100) + '%'}</span></div>
-      <ul class="steps">
-        {#each STEPS as s, i (s)}<li class:done={i < update.step} class:now={i === update.step}><b>{i < update.step ? '✓' : i === update.step ? '•' : ''}</b>{s}</li>{/each}
-      </ul>
-      <div class="btns"><button type="button" class="chip" data-autofocus disabled={update.step >= 2} onclick={cancelInstall}>Cancel</button></div>
-    {:else if update.phase === 'installed'}
-      <h2 id="upd-t" class="plain">Update installed</h2>
-      <p class="sub">Restart Wind to use {update.version}</p>
-      <div class="bar"><i style:width="100%"></i></div>
-      <ul class="steps">{#each STEPS as s (s)}<li class="done"><b>✓</b>{s}</li>{/each}</ul>
+      {#if !update.canInstall}<p class="meta">{hint}</p>{/if}
       <div class="btns">
         <button type="button" class="chip" onclick={hide}>Later</button>
-        <button type="button" class="chip primary" data-autofocus onclick={restart}>Restart</button>
+        <button type="button" class="chip primary" data-autofocus onclick={download}>Download</button>
       </div>
+    {:else if update.phase === 'downloading'}
+      <h2 id="upd-t" class="plain">Downloading Wind {update.version}</h2>
+      <p class="sub">{from} → {update.version}</p>
+      <div class="bar" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(update.p * 100)}>
+        <i style:width={update.p * 100 + '%'}></i>
+      </div>
+      <div class="stat"><span>{verifying ? 'Checking the download' : 'Downloading'}</span><span>{gotMb} of {totalMb} MB</span></div>
+      <div class="btns"><button type="button" class="chip" data-autofocus onclick={cancelDownload}>Cancel</button></div>
+    {:else if update.phase === 'ready' || update.phase === 'starting'}
+      <h2 id="upd-t" class="plain">Wind {update.version} is ready</h2>
+      <p class="sub">{update.phase === 'starting' ? 'Windows asks for permission to update Wind.' : 'Windows asks for permission, then Setup installs it and starts Wind again.'}</p>
+      {#if update.note}<p class="meta warn">{update.note}</p>{/if}
+      <div class="btns">
+        <button type="button" class="chip" disabled={update.phase === 'starting'} onclick={hide}>Later</button>
+        <button type="button" class="chip primary" data-autofocus disabled={update.phase === 'starting'} onclick={install}>Restart to update</button>
+      </div>
+    {:else if update.phase === 'installing'}
+      <h2 id="upd-t" class="plain">Updating Wind</h2>
+      <p class="sub">Setup is installing {update.version}. Wind starts again when it is done.</p>
+      <div class="bar busy" role="progressbar" aria-label="Updating"><i></i></div>
     {:else if update.phase === 'checking'}
       <h2 id="upd-t" class="plain">Checking for updates</h2>
       <div class="bar busy" role="progressbar" aria-label="Checking"><i></i></div>
@@ -91,22 +94,22 @@
         <button type="button" class="chip" onclick={hide}>Close</button>
         <button type="button" class="chip primary" data-autofocus onclick={() => check(true)}>Try again</button>
       </div>
-    {:else}
+    {:else if update.phase === 'installfailed'}
       <h2 id="upd-t" class="plain">The update did not install</h2>
-      <p class="sub">Wind {from} is still installed. Nothing was changed.</p>
-      {#if update.reason}<p class="meta reason">{update.reason}</p>{/if}
+      <p class="sub">Wind {from} is still installed.</p>
       <div class="btns">
         <button type="button" class="chip" onclick={hide}>Close</button>
-        {#if update.installable}
-          <!-- Host-driven: the release page is always the way out; Try again only when it can help (a network error). -->
-          <button type="button" class="chip" class:primary={!update.retry} data-autofocus={!update.retry || undefined} onclick={download}>Download</button>
-        {/if}
-        {#if !update.installable || update.retry}
-          <button type="button" class="chip primary" data-autofocus onclick={() => install()}>Try again</button>
-        {/if}
+        <button type="button" class="chip primary" data-autofocus onclick={retry}>Try again</button>
+      </div>
+    {:else}
+      <h2 id="upd-t" class="plain">{fail[0]}</h2>
+      <p class="sub">{fail[1]} Wind {from} is still installed.</p>
+      <div class="btns">
+        <button type="button" class="chip" onclick={hide}>Close</button>
+        <button type="button" class="chip primary" data-autofocus onclick={retry}>Try again</button>
       </div>
     {/if}
-    <span class="sr" role="status">{update.phase === 'installed' ? 'Update installed. Restart Wind to use it.' : ''}</span>
+    <span class="sr" role="status">{update.phase === 'ready' ? 'Download finished. Restart Wind to update.' : update.phase === 'installing' ? 'Setup is updating Wind.' : ''}</span>
   </div>
 </div>
 
@@ -137,6 +140,7 @@
   .notes li .g { margin-top: 1px; }
   .notes b { color: #fff; }
   .meta { margin: 10px 0 0; font: 12px var(--s); color: var(--fg3); }
+  .meta.warn { color: var(--fg); }
   .bar { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; margin: 16px 0 8px; }
   .bar i { display: block; height: 100%; background: var(--fill); border-radius: 4px; }
   .bar.busy i { width: 35%; animation: slide 1.1s ease-in-out infinite alternate; }
