@@ -7,7 +7,7 @@ import Foundation
 // tags; the repo's "latest" release is the Windows one, so the host reads the release list
 // (`releasesURL`) and `newestMacRelease` picks the highest mac-v version from it. Pure: the fetch is in
 // Sources/Wind/Updater.swift. A release signed with Wind's Developer ID (the release notes' signing marker,
-// `signingMarker`) is offered for an in-app install (UpdateInstall.swift); any other only opens its page.
+// `signingMarker`) is offered for an in-app install (canInstall, UpdateInstall.swift); any other only opens its page.
 
 public enum UpdateCheck {
     /// Every release of the repo, newest first (Windows and Mac mixed; 100 is GitHub's page maximum).
@@ -35,7 +35,7 @@ public enum UpdateCheck {
 
     /// The line .github/workflows/mac.yml puts in the notes of a release signed with the Developer ID and
     /// notarized (an ad hoc release carries `<!-- wind-mac-signing: adhoc -->`). It only decides whether
-    /// the page offers Install: the download itself must still pass UpdateInstall's signature check.
+    /// Download installs in the panel (canInstall): the download itself must still pass UpdateInstall's signature check.
     public static let signingMarker = "<!-- wind-mac-signing: developer-id -->"
 
     /// GitHub's asset digest ("sha256:<64 hex>") as lowercase hex; nil for any other form.
@@ -160,16 +160,17 @@ public enum UpdateCheck {
     /// True when Wind may install `r` itself: a Developer ID release with its zip on the allowed link and a
     /// SHA-256 to check it against, and a running copy that can replace itself (`hostCanInstall`, from
     /// Updater: signed by a team, in a writable place, not translocated).
-    public static func installable(_ r: Release, hostCanInstall: Bool, testBase: String? = nil) -> Bool {
+    public static func canInstall(_ r: Release, hostCanInstall: Bool, testBase: String? = nil) -> Bool {
         hostCanInstall && r.developerID && r.sha256 != nil && assetURLAllowed(r.assetURL, version: r.version, testBase: testBase)
     }
 
     /// The bridge message for the page: {type: "updateInfo", status, current, version?, sizeMb?, notes?,
-    /// installable?}. status: "available", "none" or "error". installable: the page offers Install, not Download.
-    public static func updateInfo(status: String, current: String, release: Release? = nil, installable: Bool = false) -> [String: Any] {
+    /// canInstall?}. status: "available", "none" or "error". canInstall: Download fetches and installs it in
+    /// the panel (downloadUpdate); without it Download opens the release page.
+    public static func updateInfo(status: String, current: String, release: Release? = nil, canInstall: Bool = false) -> [String: Any] {
         var m: [String: Any] = ["type": "updateInfo", "status": status, "current": current]
         if let r = release {
-            m["installable"] = installable
+            m["canInstall"] = canInstall
             m["version"] = r.version
             m["sizeMb"] = r.zipBytes > 0 ? (Double(r.zipBytes) / 1_048_576 * 10).rounded() / 10 : 0
             m["notes"] = parseNotes(r.whatsNew).map { ["kind": $0.kind, "text": $0.text] }
@@ -182,7 +183,7 @@ public enum UpdateCheck {
     public static func answer(_ json: Data?, current: String, hostCanInstall: Bool = false, testBase: String? = nil) -> [String: Any] {
         guard let json, let r = newestMacRelease(json) else { return updateInfo(status: "error", current: current) }
         return isNewer(r.version, than: current)
-            ? updateInfo(status: "available", current: current, release: r, installable: installable(r, hostCanInstall: hostCanInstall, testBase: testBase))
+            ? updateInfo(status: "available", current: current, release: r, canInstall: canInstall(r, hostCanInstall: hostCanInstall, testBase: testBase))
             : updateInfo(status: "none", current: current)
     }
 

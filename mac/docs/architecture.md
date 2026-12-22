@@ -1321,46 +1321,71 @@ same path or not. Logic in `WindCore/UpdateCheck.swift` and `WindCore/UpdateInst
   missing: ad hoc as before. `dist/signing.txt` says which, and the notes get the matching Install text and the
   marker `<!-- wind-mac-signing: developer-id -->` (or `adhoc`). A certificate without notarization fails the
   build (a signed, unnotarized build would only trade one Gatekeeper prompt for another). PR builds stay ad hoc.
-- **Installable** (`UpdateCheck.installable`, sent as `installable` in `updateInfo`): the release has the marker,
+- **The page protocol is Windows' own** (#655, `docs/architecture/09-settings-ui.md`, Updates; page side
+  `ui-shared/src/update/update.svelte.js`, the same file Windows uses): `updateInfo {canInstall}`; page -> host
+  `checkUpdate`, `openRelease`, `downloadUpdate`, `cancelDownload`, `installUpdate`; host -> page `updateProgress
+  {got, total}`, `updateReady {version}`, `updateFailed {reason}`, `updateInstall {result}`. Phases on the page:
+  available -> downloading -> ready -> starting -> installing; installfailed after a relaunch that put the old
+  version back. The Mac's own words for the ready, restarting and failure lines are props of the shared
+  `UpdatePanel.svelte` (`mac/ui/src/Settings.svelte` `UPDATE_TEXT`; the defaults are Windows'). The Mac never
+  answers `test`.
+- **canInstall** (`UpdateCheck.canInstall`): the release has the marker,
   its `Wind-mac-<v>.zip` asset's `browser_download_url` is exactly
   `https://github.com/Maxaubert/Wind/releases/download/mac-v<v>/Wind-mac-<v>.zip`, there is a SHA-256 (the asset's
   `digest` from the GitHub API, else the notes' `SHA-256 of Wind-mac-<v>.zip` line), and the running copy can
   install: signed by a team (read from its own code with `SecCodeCopySelf`, never a hard-coded fallback) and not
-  translocated, on a writable volume, in a writable folder (`UpdateInstall.locationProblem`). Otherwise Download.
-- **Install** (`installUpdate`): one at a time (`UpdateInstall.Machine`). Downloads with `URLSession` (https
-  redirects only) into a staging folder from `FileManager.url(for: .itemReplacementDirectory, appropriateFor:)`
-  (same volume as the app, `NSIRD_Wind_*`), with real progress (`updateProgress {p, step}`, p 0..0.55 downloading,
-  0.55..0.75 checking, 0.75..1 installing). Then off the main thread: SHA-256 (CryptoKit) must match; `ditto -x -k`
+  translocated, on a writable volume, in a writable folder (`UpdateInstall.locationProblem`). Otherwise Download
+  opens the release page.
+- **Download** (`downloadUpdate`): one at a time (`UpdateInstall.Machine`; a second `downloadUpdate` while one runs
+  does nothing, after the swap it answers `updateReady` at once). The release list is fetched again (as Windows: a
+  push to main refreshes the zip under the same version) and `UpdateInstall.target` decides: no answer `net`, not
+  newer `none`, not installable (or this copy cannot install) `manual`, which turns the panel's Download into the
+  release page. Downloads with `URLSession` (https redirects only) into a staging folder from
+  `FileManager.url(for: .itemReplacementDirectory, appropriateFor:)` (same volume as the app, `NSIRD_Wind_*`),
+  with `updateProgress {got, total}` about ten times a second (total = the release's asset size; the last message,
+  got == total, comes when the file is in, and the panel then says "Checking the download"). Then off the main
+  thread: SHA-256 (CryptoKit) must match; `ditto -x -k`
   must give exactly `Wind.app`, a real folder (never a symlink); `SecStaticCodeCheckValidityWithErrors` (all
   architectures, strict, nested code, symlinks only inside the bundle) must pass, and the new app must satisfy `UpdateInstall.requirement` (Apple anchor, Developer ID intermediate and
   leaf markers, leaf OU = the running team, identifier `com.maxaubert.wind`), carry the offered version in its
   signed Info.plist, and every other executable in Contents/MacOS (WindGuard) must satisfy the team requirement.
-  Ad hoc, Apple Development, another team, a wrong version, a changed file or a wrong digest are refused
-  (`updateFailed {reason, retry: false}`: the panel offers the release page). A network error has `retry: true`.
-  Cancel (`cancelUpdate`) works until the swap. A download larger than the release's asset size (plus 1 MB) stops.
-- **Swap:** quarantine is cleared on the new bundle only, then `renamex_np(new, app, RENAME_SWAP)`: one atomic
+  Ad hoc, Apple Development, another team, a wrong version, a changed file or a wrong digest are refused with
+  `updateFailed {reason: mismatch}` (the exact refusal goes to the log); `net` for network and HTTP errors, `disk`
+  when Wind cannot stage, unzip or swap. Try again downloads again. Cancel (`cancelDownload`, answered
+  `updateFailed {reason: cancelled}`) works until the swap. A download larger than the release's asset size
+  (plus 1 MB) stops (`mismatch`).
+- **Swap, before updateReady:** quarantine is cleared on the new bundle only, then `renamex_np(new, app, RENAME_SWAP)`: one atomic
   step, the old bundle ends up in the staging folder (`stage/Wind.app`, remembered in `updateBackup`). The bundle
   now at the app's path is checked again with the same rules; refused, it is swapped back (no window between the
   check and the swap for anything to change the checked bundle). The running
   Wind and its WindGuard keep their open files; `Bundle.main` paths now read the new bundle (the open page keeps
   working). macOS checks a rename of an app bundle first; for an unnotarized test build that was an online lookup
-  of up to 80 s (2026-12-21), so the swap runs off the main thread. `updateInstalled` follows.
-- **Restart** (`restartUpdate`): a detached `/bin/sh` (`posix_spawn` with `POSIX_SPAWN_SETSID`, script
+  of up to 80 s (2026-12-21), so the swap runs off the main thread. `updateReady {version}` follows. The swap is
+  part of the download (unlike Windows, where Setup runs on Restart to update) so that every check and the swap
+  are done while the panel still shows the download; nothing restarts until the user asks.
+- **Restart to update** (`installUpdate`): `updatePending` (UserDefaults) gets the version, then a detached `/bin/sh`
+  (`posix_spawn` with `POSIX_SPAWN_SETSID`, script
   `UpdateInstall.relaunchScript`, paths as arguments) waits for this pid and WindGuard's (`Watchdog.pid`, so the old
-  guard never restores saved mouse speeds under the new Wind), and Wind quits through `NSApp.terminate` (the
-  normal path: zoom, cursor, HID gain put back). The helper opens the new app; if no process runs
+  guard never restores saved mouse speeds under the new Wind); the host answers `updateInstall {result: started}`
+  and quits 0.3 s later through `NSApp.terminate` (the
+  normal path: zoom, cursor, HID gain put back). The helper does not start: `updateInstall {result: failed}` (the
+  panel says Wind did not restart; Try again answers `updateReady` at once). The helper opens the new app; if no process runs
   `<app>/Contents/MacOS/Wind` within about 20 s plus 3 s, it moves the new bundle aside, puts the old one back
-  and opens it. Otherwise it deletes the staging folder. Later instead of Restart: the new app, 30 s after it
-  starts with the version in `updateBackupVersion`, deletes the old bundle (`Updater.cleanUpAfterUpdate`; after a
-  rollback it only drops the emptied staging folder).
-- **Settings reopened** mid-install or after: the host follows `updateInfo` with the install's state
-  (`UpdateInstaller.stateMessage`). The page side is `ui-shared/src/update/update.svelte.js` (host-driven mode,
-  `hostInstall: true` from `mac/ui/src/Settings.svelte`); Windows keeps Download and its pretend install.
+  and opens it. Otherwise it deletes the staging folder. Later instead of Restart to update: the new app runs at the
+  next start, and 30 s after it starts with the version in `updateBackupVersion` it deletes the old bundle
+  (`Updater.cleanUpAfterUpdate`; after a rollback it only drops the emptied staging folder).
+- **The next launch** reads and removes `updatePending` (`Updater.takeFailedUpdate`, `UpdateInstall.pendingOutcome`):
+  the same version as its own, nothing is shown; another version (the helper put the old app back), Settings opens
+  with `openUpdate: "failed:<version>"` and the panel says the update did not install, with Try again (as Windows'
+  `--update-failed`). Test builds open that window offscreen.
+- **Settings reopened** mid-download or after: the fresh page checks, and Download picks up the running download
+  or answers `updateReady` at once.
 - **Test only** (`#if WIND_TEST_CHANNEL`): `updatefeed <url> <base>` points the check at a local release list
   and allows downloads under `<base>`; `updateteam <team>` pretends another running team.
-  `scripts/e2e_update.py` runs it end to end in `build/e2e-update/Apps` (never /Applications): Download only
-  without the marker, the six refusals, a rollback of a new version that does not start, and a real install with
-  Restart into the new version (grant kept, old bundle removed, one WindGuard).
+  `scripts/e2e_update.py` runs it end to end in `build/e2e-update/Apps` (never /Applications) through the shared
+  panel: the release page without the marker, the six refusals, a rollback of a new version that does not start
+  (and Settings saying it did not install), and a real update with Restart to update into the new version (grant
+  kept, old bundle removed, one WindGuard).
 - **Shared with Windows:** `ViewMath.swift`, `ZoomController.swift` and `ViewOwner.swift` are checked
   against the repo's `tests/fixtures/shared/` (wind-checks `SharedFixtures.swift`; the Windows tests read
   the same files). Rows tagged `all` come from the Windows code and must match here; deliberate

@@ -5,27 +5,27 @@ import CryptoKit
 import Security
 import WindCore
 
-// The updater's I/O (the decisions are WindCore's UpdateCheck and UpdateInstall).
+// The updater's I/O (the decisions are WindCore's UpdateCheck and UpdateInstall). The page speaks the shared
+// update protocol (ui-shared/src/update/update.svelte.js, as the Windows host, docs/architecture/09).
 // - Check: GET GitHub's release list and answer the Settings page's updateInfo message (Check for updates on
-//   the About page, and the startup check in AppDelegate.startupUpdateCheck).
-// - Install (UpdateInstaller, only for a release whose notes carry the Developer ID marker, and only from a
-//   running copy signed by a team): download Wind-mac-<v>.zip with progress, check its SHA-256 against the
-//   release, unzip with ditto next to the app (same volume), check the new Wind.app's signature (valid deep
-//   and strict, Developer ID, the running app's team, Wind's identifier, the offered version, WindGuard
-//   too), then swap it with the running bundle in one atomic rename (renamex_np RENAME_SWAP). The old bundle
-//   stays in the staging folder until the new one runs. Restart: a detached /bin/sh helper waits for this
-//   Wind and its WindGuard to quit through the normal quit path, opens the new app, and puts the old one
-//   back if the new one does not start. Anything refused falls back to Download (the release page).
+//   the About page, and the startup check in AppDelegate.startupUpdateCheck). canInstall: a release whose notes
+//   carry the Developer ID marker, a running copy signed by a team, in a place it can replace itself.
+// - Download (downloadUpdate, UpdateInstaller): fetch the release list again, download Wind-mac-<v>.zip with
+//   progress (updateProgress {got, total}), check its SHA-256 against the release, unzip with ditto next to
+//   the app (same volume), check the new Wind.app's signature (valid deep and strict, Developer ID, the running
+//   app's team, Wind's identifier, the offered version, WindGuard too), then swap it with the running bundle in
+//   one atomic rename (renamex_np RENAME_SWAP) and check it again; then updateReady. The running process keeps
+//   its open files; the old bundle stays in the staging folder. Anything refused answers updateFailed {reason}.
+// - Restart to update (installUpdate): a detached /bin/sh helper waits for this Wind and its WindGuard to quit
+//   through the normal quit path, opens the new app, and puts the old one back if the new one does not start.
+//   updatePending tells the next launch what was asked for: another version running means it did not install,
+//   and Settings opens on "did not install" (openUpdate "failed:<version>", as Windows).
 // Test builds (#if WIND_TEST_CHANNEL) can point the feed and the download at a local server and pretend
 // another running team (scripts/e2e_update.py); the installed app has neither.
 
 enum Updater {
     /// This build's version (Info.plist, from mac/VERSION); "dev" when it has none.
     static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
-
-    /// The newest release the last check found (main thread): Install takes its link and SHA-256 from here,
-    /// never from the page.
-    nonisolated(unsafe) static var offered: UpdateCheck.Release?
 
     #if WIND_TEST_CHANNEL
     /// Test builds only: the release list and the allowed download base (`updatefeed <url> <base>`), and a
@@ -40,26 +40,31 @@ enum Updater {
     static var allowedTestBase: String? { nil }
     #endif
 
-    /// Ask GitHub; `done` runs on the main thread with the updateInfo message (status available, none or error).
-    static func check(_ done: @escaping ([String: Any]) -> Void) {
+    /// GET the release list; `done` runs on the main thread with the body (nil when GitHub did not answer
+    /// with 200) and a note for the log.
+    static func fetch(_ done: @escaping (Data?, String) -> Void) {
         var req = URLRequest(url: URL(string: feedURL)!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Wind-Updater", forHTTPHeaderField: "User-Agent")
-        let cur = current
-        let canInstall = installProblem() == nil
-        let base = allowedTestBase
         URLSession.shared.dataTask(with: req) { data, resp, err in
-            let ok = (resp as? HTTPURLResponse)?.statusCode == 200 && err == nil
-            let msg = UpdateCheck.answer(ok ? data : nil, current: cur, hostCanInstall: canInstall, testBase: base)
-            let rel = ok ? data.flatMap(UpdateCheck.newestMacRelease) : nil
-            Log.info("update check: \(msg["status"] as? String ?? "?")\(msg["version"].map { " (\($0))" } ?? "")"
-                     + ((msg["installable"] as? Bool) == true ? ", installable" : "")
-                     + (ok ? "" : ", no answer (\(err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)"))"))
-            DispatchQueue.main.async {
-                if msg["status"] as? String == "available" { offered = rel }
-                done(msg)
-            }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let ok = code == 200 && err == nil
+            let note = ok ? "" : "no answer (\(err?.localizedDescription ?? "HTTP \(code)"))"
+            DispatchQueue.main.async { done(ok ? data : nil, note) }
         }.resume()
+    }
+
+    /// Ask GitHub; `done` runs on the main thread with the updateInfo message (status available, none or error).
+    static func check(_ done: @escaping ([String: Any]) -> Void) {
+        let cur = current
+        let hostCanInstall = installProblem() == nil
+        let base = allowedTestBase
+        fetch { data, note in
+            let msg = UpdateCheck.answer(data, current: cur, hostCanInstall: hostCanInstall, testBase: base)
+            Log.info("update check: \(msg["status"] as? String ?? "?")\(msg["version"].map { " (\($0))" } ?? "")"
+                     + ((msg["canInstall"] as? Bool) == true ? ", can install" : "") + (note.isEmpty ? "" : ", " + note))
+            done(msg)
+        }
     }
 
     /// Download: the release page of `version`. The link is built here from the version number only; the
@@ -156,6 +161,19 @@ enum Updater {
 
     /// Where the old bundle waits after a swap, and the version that replaced it.
     static let backupKey = "updateBackup", backupVersionKey = "updateBackupVersion"
+    /// The version Restart to update asked for, read (and removed) by the next launch.
+    static let pendingKey = "updatePending"
+
+    /// At launch: the version a restart to update did not install (the relaunch helper put the old app
+    /// back), nil when it did or none was asked for. Read once.
+    static func takeFailedUpdate() -> String? {
+        let d = UserDefaults.standard
+        let pending = d.string(forKey: pendingKey)
+        d.removeObject(forKey: pendingKey)
+        let failed = UpdateInstall.pendingOutcome(pending: pending, current: current)
+        if let pending { Log.info("update: restart to update \(pending): " + (failed == nil ? "installed" : "did not install, \(current) runs")) }
+        return failed
+    }
 
     /// The new version runs: once it has run a while (the relaunch helper's rollback window is long past),
     /// delete the old bundle a swap left behind, also when Wind was quit with Later instead of Restart.
@@ -176,7 +194,8 @@ enum Updater {
     }
 }
 
-/// One in-app install at a time (main thread). Messages go to the Settings page through `send`.
+
+/// One in-app update at a time (main thread). Messages go to the Settings page through `send`.
 final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
     static let shared = UpdateInstaller()
     var send: ([String: Any]) -> Void = { _ in }
@@ -186,44 +205,42 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
     private var task: URLSessionDownloadTask?
     private var release: UpdateCheck.Release?
     private var stage: URL?          // the staging folder next to the app (same volume)
-    private var appPath = ""         // the running bundle's path when the install started
+    private var appPath = ""         // the running bundle's path when the download started
     private var expectedBytes: Int64 = 0
-    private var generation = 0       // bumps on cancel and on every new install: late work of an old one is dropped
+    private var generation = 0       // bumps on cancel, failure and every new download: late work of an old one is dropped
     private static let bundleID = "com.maxaubert.wind"
 
-    /// The page asks again (Settings reopened): tell it where an install stands.
-    var stateMessage: [String: Any]? {
-        switch machine.phase {
-        case .installed: return ["type": "updateInstalled"]
-        case .downloading, .verifying, .installing: return machine.progressMessage
-        default: return nil
+    /// downloadUpdate: fetch the release list again, then download, check and swap in the newest release.
+    /// A download already running goes on; one already swapped in answers updateReady at once.
+    func download() {
+        switch machine.start() {
+        case .busy: return
+        case .ready: send(machine.readyMessage); return
+        case .begin: break
+        }
+        generation += 1
+        let gen = generation
+        if let problem = Updater.installProblem() { return fail(.manual, log: "cannot install here: \(problem)") }
+        Updater.fetch { [self] data, note in
+            guard gen == generation else { return }   // cancelled meanwhile
+            switch UpdateInstall.target(data, current: Updater.current, hostCanInstall: true, testBase: Updater.allowedTestBase) {
+            case .fail(let r): fail(r, log: note.isEmpty ? "the release list offers nothing to install" : note)
+            case .install(let rel): begin(rel)
+            }
         }
     }
 
-    func install(version: String) {
-        guard let rel = Updater.offered, rel.version == version,
-              UpdateCheck.installable(rel, hostCanInstall: true, testBase: Updater.allowedTestBase),
-              let url = URL(string: rel.assetURL) else {
-            Log.error("update: install \(version) refused: not the offered installable release")
-            send(["type": "updateFailed", "reason": "This update cannot be installed by Wind. Download it from the release page.", "retry": false])
-            return
-        }
-        if let problem = Updater.installProblem() {
-            Log.info("update: cannot install here: \(problem)")
-            send(["type": "updateFailed", "reason": problem, "retry": false])
-            return
-        }
-        guard let m = machine.start() else { return }
-        generation += 1
+    private func begin(_ rel: UpdateCheck.Release) {
+        guard let url = URL(string: rel.assetURL) else { return fail(.manual, log: "bad link") }
         release = rel
         appPath = Bundle.main.bundleURL.path
         expectedBytes = Int64(rel.zipBytes)
         do {
             stage = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                                 appropriateFor: Bundle.main.bundleURL, create: true)
-        } catch { return fail("Wind could not make a folder for the download.", retry: false, log: "\(error)") }
+        } catch { return fail(.disk, log: "no staging folder: \(error)") }
         Log.info("update: downloading \(rel.version) from \(url.absoluteString)")
-        send(m)
+        if let m = machine.progress(got: 0, total: expectedBytes, now: ProcessInfo.processInfo.systemUptime) { send(m) }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 30
         cfg.httpAdditionalHeaders = ["User-Agent": "Wind-Updater"]
@@ -232,28 +249,40 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
         task?.resume()
     }
 
+    /// cancelDownload: stops a download or its check; once the swap runs it goes to the end.
     func cancel() {
-        guard machine.cancel() else { return }
+        guard let m = machine.cancel() else { return }
         generation += 1
         task?.cancel(); task = nil
         session?.invalidateAndCancel(); session = nil
         removeStage()
         Log.info("update: cancelled")
+        send(m)
     }
 
-    /// Restart: hand over to the detached helper, then quit through the normal path (HID gain, cursor and
-    /// the zoom are put back by applicationWillTerminate; WindGuard sees a clean exit).
-    func restart() {
-        guard machine.phase == .installed, let stage else { return }
+    /// installUpdate (Restart to update): hand over to the detached helper, then quit through the normal path
+    /// (HID gain, cursor and the zoom are put back by applicationWillTerminate; WindGuard sees a clean exit).
+    func install() {
+        guard machine.phase != .restarting else { return }
+        guard machine.install(), let stage else {
+            Log.error("update: restart to update refused: nothing is ready")
+            return send(UpdateInstall.installMessage(started: false))
+        }
+        let version = machine.version
+        let d = UserDefaults.standard
+        d.set(version, forKey: Updater.pendingKey)
         let old = stage.appendingPathComponent("Wind.app").path
         let args = UpdateInstall.relaunchArguments(pid: getpid(), guardPid: Watchdog.pid, app: appPath, old: old, stage: stage.path)
-        if spawnDetached("/bin/sh", args) {
-            Log.info("update: restarting into the new version")
-            NSApp.terminate(nil)
-        } else {
+        guard spawnDetached("/bin/sh", args) else {
+            d.removeObject(forKey: Updater.pendingKey)
+            machine.installFailed()
             Log.error("update: could not start the relaunch helper")
-            send(["type": "updateFailed", "reason": "Wind could not restart itself. Quit Wind and open it again.", "retry": false])
+            return send(UpdateInstall.installMessage(started: false))
         }
+        Log.info("update: restarting into \(version)")
+        send(UpdateInstall.installMessage(started: true))
+        // A moment for the page to show "Updating Wind", then the normal quit.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
     }
 
     // MARK: download
@@ -270,29 +299,32 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
         guard downloadTask === task else { return }
         // Far more than the release says (or than any Wind zip): stop before it fills the disk.
         let cap = expectedBytes > 0 ? expectedBytes + (1 << 20) : Int64(512 << 20)
-        if totalBytesWritten > cap { return fail("The download is larger than the release.", retry: false, log: "\(totalBytesWritten) bytes") }
-        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedBytes
-        guard total > 0, let m = machine.downloaded(Double(totalBytesWritten) / Double(total)) else { return }
-        send(m)
+        if totalBytesWritten > cap { return fail(.mismatch, log: "the download is larger than the release (\(totalBytesWritten) bytes)") }
+        let total = expectedBytes > 0 ? expectedBytes : max(totalBytesExpectedToWrite, 0)
+        // The bar stops just short of the end until the file is in (the last message, got == total, comes then).
+        let got = total > 0 ? min(totalBytesWritten, total - 1) : totalBytesWritten
+        if let m = machine.progress(got: got, total: total, now: ProcessInfo.processInfo.systemUptime) { send(m) }
     }
 
     func urlSession(_ s: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard downloadTask === task, let stage, let rel = release else { return }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { return fail("GitHub did not send the update (HTTP \(status)).", retry: true) }
+        guard status == 200 else { return fail(.net, log: "GitHub did not send the update (HTTP \(status))") }
         let zip = stage.appendingPathComponent("Wind-mac-\(rel.version).zip")
         // The file at `location` is deleted when this returns: move it into the staging folder now.
         do { try FileManager.default.moveItem(at: location, to: zip) }
-        catch { return fail("Wind could not keep the download.", retry: true, log: "\(error)") }
-        if let m = machine.downloaded(1) { send(m) }
-        if let m = machine.verifying() { send(m) }
+        catch { return fail(.disk, log: "could not keep the download: \(error)") }
+        let size = (try? FileManager.default.attributesOfItem(atPath: zip.path)[.size] as? NSNumber)?.int64Value ?? 0
+        // Download finished: the bar is full and the panel says "Checking the download".
+        if let m = machine.progress(got: max(size, 1), total: max(size, 1), now: ProcessInfo.processInfo.systemUptime) { send(m) }
+        guard machine.verifying() else { return }
         let gen = generation
         let team = Updater.runningTeam()
         DispatchQueue.global(qos: .userInitiated).async {
             let refusal = UpdateInstaller.verify(zip: zip, stage: stage, release: rel, team: team)
             DispatchQueue.main.async { [self] in
                 guard gen == generation else { return }   // cancelled meanwhile
-                if let (reason, log) = refusal { return fail(reason, retry: false, log: log) }
+                if let (reason, log) = refusal { return fail(reason, log: log) }
                 swapIn(stage: stage, version: rel.version)
             }
         }
@@ -301,37 +333,37 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ s: URLSession, task t: URLSessionTask, didCompleteWithError error: Error?) {
         guard t === task, let error else { return }
         if (error as NSError).code == NSURLErrorCancelled { return }
-        fail("GitHub did not answer. Check the internet connection and try again.", retry: true, log: "\(error)")
+        fail(.net, log: "\(error)")
     }
 
     // MARK: check and swap
 
     /// SHA-256, unzip, signature. nil when the new Wind.app (stage/new/Wind.app) may go in; else (reason, log).
-    private static func verify(zip: URL, stage: URL, release: UpdateCheck.Release, team: String?) -> (String, String)? {
-        guard let actual = sha256(of: zip) else { return ("Wind could not read the download.", "sha: unreadable") }
+    private static func verify(zip: URL, stage: URL, release: UpdateCheck.Release, team: String?) -> (UpdateInstall.FailReason, String)? {
+        guard let actual = sha256(of: zip) else { return (.disk, "could not read the download") }
         guard UpdateInstall.digestMatches(expected: release.sha256, actual: actual) else {
-            return ("The download does not match the release (SHA-256 differs).", "sha256 \(actual) != \(release.sha256 ?? "none")")
+            return (.mismatch, "SHA-256 differs: \(actual) != \(release.sha256 ?? "none")")
         }
         let dest = stage.appendingPathComponent("new")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         p.arguments = ["-x", "-k", zip.path, dest.path]
-        do { try p.run(); p.waitUntilExit() } catch { return ("Wind could not unzip the download.", "\(error)") }
+        do { try p.run(); p.waitUntilExit() } catch { return (.disk, "could not unzip: \(error)") }
         let items = (try? FileManager.default.contentsOfDirectory(atPath: dest.path)) ?? []
         guard p.terminationStatus == 0, items == ["Wind.app"] else {
-            return ("The download is not a Wind for Mac zip.", "ditto \(p.terminationStatus), items \(items)")
+            return (.mismatch, "not a Wind for Mac zip: ditto \(p.terminationStatus), items \(items)")
         }
         let app = dest.appendingPathComponent("Wind.app")
         // A real folder, never a symlink: the swap moves the link itself, and what it points to could change later.
-        guard isRealDirectory(app) else { return ("The download is not a Wind for Mac zip.", "Wind.app is not a real folder") }
+        guard isRealDirectory(app) else { return (.mismatch, "not a Wind for Mac zip: Wind.app is not a real folder") }
         return check(app: app, team: team, version: release.version)
     }
 
-    /// The signature check (UpdateInstall.refusal) on the bundle at `app`: nil when it may run, else (reason, log).
-    private static func check(app: URL, team: String?, version: String) -> (String, String)? {
+    /// The signature check (UpdateInstall.refusal) on the bundle at `app`: nil when it may run, else (mismatch, log).
+    private static func check(app: URL, team: String?, version: String) -> (UpdateInstall.FailReason, String)? {
         let f = Updater.facts(of: app, team: team, bundleID: bundleID)
         if let r = UpdateInstall.refusal(f, runningTeam: team, offered: version, bundleID: bundleID) {
-            return (r, "facts \(f)")
+            return (.mismatch, "\(r) facts \(f)")
         }
         return nil
     }
@@ -352,8 +384,7 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
     /// The new Wind.app takes the running bundle's place in one atomic swap; the old one moves to
     /// stage/Wind.app (the running process and its WindGuard keep their open files).
     private func swapIn(stage: URL, version: String) {
-        guard let m = machine.installing() else { return }
-        send(m)
+        guard machine.swapping() else { return }
         let new = stage.appendingPathComponent("new/Wind.app")
         let app = appPath
         let gen = generation
@@ -366,13 +397,14 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
             let swap = { new.path.withCString { a in app.withCString { b in renamex_np(a, b, UInt32(RENAME_SWAP)) } } }
             var r = swap()
             var err = r == 0 ? "" : String(cString: strerror(errno))
+            var reason = UpdateInstall.FailReason.disk
             var lostOld = false   // the swap back failed: the old app waits in stage/new/Wind.app, keep the stage
             // Check again what now sits at the app's path (the bundle that will run), so nothing can change the
             // checked bundle between the check and the swap. Refused: swap back, the old app stays.
             if r == 0, let (_, log) = UpdateInstaller.check(app: URL(fileURLWithPath: app), team: team, version: version) {
                 let back = swap()
                 Log.error("update: the swapped-in bundle failed the check again (\(log)); swap back \(back == 0 ? "done" : "FAILED")")
-                r = -1; err = "the installed bundle failed the signature check"
+                r = -1; err = "the installed bundle failed the signature check"; reason = .mismatch
                 lostOld = back != 0
             }
             var moved = true
@@ -388,14 +420,13 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
                     if lostOld {
                         Log.error("update: the previous Wind.app is at \(new.path)")
                         self.stage = nil   // never delete the folder that holds the old app
-                        return fail("Wind could not replace itself. Download it from the release page.", retry: false, log: err)
                     }
-                    return fail("Wind could not replace itself. Nothing was changed.", retry: false, log: "renamex_np: \(err)")
+                    return fail(reason, log: "could not replace the app: \(err)")
                 }
                 let d = UserDefaults.standard
                 if moved { d.set(stage.path, forKey: Updater.backupKey); d.set(version, forKey: Updater.backupVersionKey) }
-                Log.info(String(format: "update: %@ installed at %@ (swap %.1f s); the old version waits in %@", version, app, Date().timeIntervalSince(t0), stage.path))
-                if let m = machine.installed() { send(m) }
+                Log.info(String(format: "update: %@ swapped in at %@ (swap %.1f s); the old version waits in %@", version, app, Date().timeIntervalSince(t0), stage.path))
+                if let m = machine.ready(version) { send(m) }
             }
         }
     }
@@ -409,13 +440,13 @@ final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
         Log.info("update: cleared quarantine on the new bundle")
     }
 
-    private func fail(_ reason: String, retry: Bool, log: String = "") {
-        guard let m = machine.fail(reason, retry: retry) else { return }
+    private func fail(_ reason: UpdateInstall.FailReason, log: String = "") {
+        guard let m = machine.fail(reason) else { return }
         generation += 1
         task?.cancel(); task = nil
         session?.finishTasksAndInvalidate(); session = nil
         removeStage()
-        Log.error("update: failed: \(reason)\(log.isEmpty ? "" : " (\(log))")")
+        Log.error("update: failed (\(reason.rawValue))\(log.isEmpty ? "" : ": \(log)")")
         send(m)
     }
 

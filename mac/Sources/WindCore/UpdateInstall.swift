@@ -3,80 +3,134 @@
 import Foundation
 
 // The in-app install's decisions (the I/O is Sources/Wind/Updater.swift): the install's states and the
-// page's progress, whether a downloaded Wind.app may replace the running one (signature, team, version),
-// whether the running copy can replace itself, and the relaunch helper. Pure, checked by wind-checks.
+// page's messages, whether a downloaded Wind.app may replace the running one (signature, team, version),
+// whether the running copy can replace itself, the relaunch helper, and what the next launch says about
+// a restart to update. Pure, checked by wind-checks.
+//
+// The page speaks the shared update protocol (ui-shared/src/update/update.svelte.js, the Windows host's
+// too): downloadUpdate -> updateProgress {got, total} ... -> updateReady {version} or updateFailed {reason};
+// cancelDownload; installUpdate -> updateInstall {result}. On the Mac the download, its checks and the
+// swap of the bundle all happen before updateReady; installUpdate only quits and relaunches.
 
 public enum UpdateInstall {
     // MARK: progress and states
 
-    /// The page's three steps: 0 downloading, 1 checking the download, 2 installing. `p` over all three
-    /// runs 0..0.55 downloading (the panel reads the MB from it), 0.55..0.75 checking, 0.75..1 installing.
-    public static func progress(step: Int, fraction: Double) -> Double {
-        let f = min(max(fraction.isFinite ? fraction : 0, 0), 1)
-        switch step {
-        case 0: return 0.55 * f
-        case 1: return 0.55 + 0.20 * f
-        default: return 0.75 + 0.25 * f
-        }
-    }
+    /// Why a download did not end in updateReady: the reasons the shared panel knows.
+    /// net: no answer or HTTP error; mismatch: the SHA-256, the zip or the signature check refused it;
+    /// disk: Wind could not stage or swap it; cancelled: Cancel; none: no newer release any more;
+    /// manual: this release or this copy cannot install itself (the page then offers the release page).
+    public enum FailReason: String { case net, mismatch, disk, cancelled, none, manual }
 
     public enum Phase: Equatable {
-        case idle, downloading, verifying, installing, installed
-        case failed(String)
+        case idle, downloading, verifying, swapping, ready, restarting
     }
 
-    /// One install at a time. Cancel works while downloading or checking; once installing starts (the
-    /// swap) it runs to the end. Every change returns the page message to send, nil when nothing changes.
+    /// What downloadUpdate does now.
+    public enum Start: Equatable {
+        case begin        // a new download starts
+        case busy         // one runs already: its progress goes on
+        case ready        // already downloaded and swapped in: answer updateReady at once
+    }
+
+    /// One download at a time. Cancel works while downloading or checking; once the swap starts it runs
+    /// to the end. Every change returns the page message to send, nil when there is none.
     public struct Machine {
         public private(set) var phase: Phase = .idle
-        public private(set) var p: Double = 0
+        /// The version that was swapped in (ready, restarting).
+        public private(set) var version = ""
+        private var lastSent = -1.0
         public init() {}
 
-        public var busy: Bool { [.downloading, .verifying, .installing].contains(phase) }
-        public var step: Int { phase == .verifying ? 1 : phase == .installing || phase == .installed ? 2 : 0 }
+        public var busy: Bool { [.downloading, .verifying, .swapping].contains(phase) }
 
-        /// Install pressed: only from idle or after a failure.
-        public mutating func start() -> [String: Any]? {
-            if busy || phase == .installed { return nil }
-            phase = .downloading; p = 0
-            return progressMessage
+        /// downloadUpdate.
+        public mutating func start() -> Start {
+            switch phase {
+            case .idle: phase = .downloading; lastSent = -1; return .begin
+            case .ready: return .ready
+            default: return .busy
+            }
         }
-        /// Download progress (0..1 of the zip). Only moves forward.
-        public mutating func downloaded(_ fraction: Double) -> [String: Any]? {
-            guard phase == .downloading else { return nil }
-            let np = UpdateInstall.progress(step: 0, fraction: fraction)
-            guard np > p + 0.004 || (fraction >= 1 && np > p) else { return nil }   // about 1 % steps
-            p = np
-            return progressMessage
+        /// Download progress in bytes, about ten times a second (`now` in seconds); the last one always goes.
+        public mutating func progress(got: Int64, total: Int64, now: Double) -> [String: Any]? {
+            guard phase == .downloading, got >= 0 else { return nil }
+            let done = total > 0 && got >= total
+            guard done || lastSent < 0 || now - lastSent >= 0.1 else { return nil }
+            lastSent = now
+            return ["type": "updateProgress", "got": got, "total": max(total, 0)]
         }
-        public mutating func verifying() -> [String: Any]? {
-            guard phase == .downloading else { return nil }
-            phase = .verifying; p = UpdateInstall.progress(step: 1, fraction: 0)
-            return progressMessage
-        }
-        public mutating func installing() -> [String: Any]? {
-            guard phase == .verifying else { return nil }
-            phase = .installing; p = UpdateInstall.progress(step: 2, fraction: 0)
-            return progressMessage
-        }
-        public mutating func installed() -> [String: Any]? {
-            guard phase == .installing else { return nil }
-            phase = .installed; p = 1
-            return ["type": "updateInstalled"]
-        }
-        /// `retry`: the page offers Try again (a network error); a refused download only offers the page.
-        public mutating func fail(_ reason: String, retry: Bool) -> [String: Any]? {
-            guard busy else { return nil }
-            phase = .failed(reason); p = 0
-            return ["type": "updateFailed", "reason": reason, "retry": retry]
-        }
-        /// Cancel: true when the install stopped (the caller then stops the download and cleans up).
-        public mutating func cancel() -> Bool {
-            guard phase == .downloading || phase == .verifying else { return false }
-            phase = .idle; p = 0
+        /// The zip is in: SHA-256, unzip and signature check.
+        public mutating func verifying() -> Bool {
+            guard phase == .downloading else { return false }
+            phase = .verifying
             return true
         }
-        public var progressMessage: [String: Any] { ["type": "updateProgress", "p": p, "step": step] }
+        /// The checked bundle goes in (the atomic swap and the check again after it).
+        public mutating func swapping() -> Bool {
+            guard phase == .verifying else { return false }
+            phase = .swapping
+            return true
+        }
+        /// Swapped in: Restart to update may run.
+        public mutating func ready(_ v: String) -> [String: Any]? {
+            guard phase == .swapping else { return nil }
+            phase = .ready; version = v
+            return readyMessage
+        }
+        public var readyMessage: [String: Any] { ["type": "updateReady", "version": version] }
+        /// The download ended without a new version in place.
+        public mutating func fail(_ reason: FailReason) -> [String: Any]? {
+            guard busy else { return nil }
+            phase = .idle
+            return ["type": "updateFailed", "reason": reason.rawValue]
+        }
+        /// cancelDownload: the message for the page when the download stopped (the caller then stops it and
+        /// cleans up), nil once the swap runs or when there is nothing to stop.
+        public mutating func cancel() -> [String: Any]? {
+            guard phase == .downloading || phase == .verifying else { return nil }
+            phase = .idle
+            return ["type": "updateFailed", "reason": FailReason.cancelled.rawValue]
+        }
+        /// installUpdate: true when the restart may go ahead (the caller starts the helper, then quits).
+        public mutating func install() -> Bool {
+            guard phase == .ready else { return false }
+            phase = .restarting
+            return true
+        }
+        /// The helper did not start: back to ready, so Restart to update can be pressed again.
+        public mutating func installFailed() {
+            if phase == .restarting { phase = .ready }
+        }
+    }
+
+    /// What a download installs. downloadUpdate fetches the release list again (as Windows: a push to main
+    /// refreshes a release's zip under the same version, so a digest is never kept from the check), and
+    /// installs only the newest Mac release, newer than `current`, that Wind may install itself.
+    public enum Target: Equatable {
+        case install(UpdateCheck.Release)
+        case fail(FailReason)
+    }
+    public static func target(_ json: Data?, current: String, hostCanInstall: Bool, testBase: String? = nil) -> Target {
+        guard let json, let r = UpdateCheck.newestMacRelease(json) else { return .fail(.net) }
+        guard UpdateCheck.isNewer(r.version, than: current) else { return .fail(.none) }
+        guard UpdateCheck.canInstall(r, hostCanInstall: hostCanInstall, testBase: testBase) else { return .fail(.manual) }
+        return .install(r)
+    }
+
+    /// The answer to installUpdate: started (Wind quits now), or failed.
+    public static func installMessage(started: Bool) -> [String: Any] {
+        ["type": "updateInstall", "result": started ? "started" : "failed"]
+    }
+
+    // MARK: after a restart to update
+
+    /// The version a restart to update was asked for (UserDefaults, written just before the helper starts)
+    /// against the version that now runs: nil when it installed or nothing was asked; else the version
+    /// that did not install (the relaunch helper put the old app back), for Settings' "did not install".
+    public static func pendingOutcome(pending: String?, current: String) -> String? {
+        guard let p = pending, let a = UpdateCheck.parseVersion(p) else { return nil }
+        if let b = UpdateCheck.parseVersion(current), a == b { return nil }
+        return a.map(String.init).joined(separator: ".")
     }
 
     // MARK: the downloaded app
@@ -153,7 +207,7 @@ public enum UpdateInstall {
 
     // MARK: relaunch
 
-    /// The detached helper Restart starts (/bin/sh -c relaunchScript sh <args>): it waits for Wind and its
+    /// The detached helper Restart to update starts (/bin/sh -c relaunchScript sh <args>): it waits for Wind and its
     /// WindGuard to quit, opens the new app, and if it is not running after about 20 s (or quits within 3 s)
     /// puts the old app back and opens that. The old app is deleted once the new one runs. Paths come in as
     /// arguments, never inside the script text.

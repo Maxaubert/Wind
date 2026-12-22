@@ -8,7 +8,15 @@
   import { dialog } from '$shared/lib/dialog.js';
   import { update, hide, install, cancelDownload, check, download, retry } from './update.svelte.js';
   // hint: the line under a release Wind cannot install itself, saying what to get from the release page.
-  const { version: from = '', hint = 'Download opens the release page.' } = $props();
+  // ready, starting, installing (a function of the version) and fails: each app's own words for how it
+  // installs (the defaults are Windows': the admin prompt and Setup; Wind for Mac swaps itself and restarts).
+  const {
+    version: from = '', hint = 'Download opens the release page.',
+    ready = 'Windows asks for permission, then Setup installs it and starts Wind again.',
+    starting = 'Windows asks for permission to update Wind.',
+    installing = (v) => `Setup is installing ${v}. Wind starts again when it is done.`,
+    fails = {},
+  } = $props();
 
   const count = (k) => update.notes.filter((n) => n.kind === k).length;
   const MB = 1024 * 1024;
@@ -23,7 +31,7 @@
     disk: ['The download could not be saved', 'Check that the disk has room and try again.'],
     start: ['Setup did not start', 'Wind could not start the installer. Try again.'],
   };
-  const fail = $derived(FAIL[update.reason] || FAIL.net);
+  const fail = $derived({ ...FAIL, ...fails }[update.reason] || fails.net || FAIL.net);
 </script>
 
 {#snippet flame(size = 16)}
@@ -69,7 +77,7 @@
       <div class="btns"><button type="button" class="chip" data-autofocus onclick={cancelDownload}>Cancel</button></div>
     {:else if update.phase === 'ready' || update.phase === 'starting'}
       <h2 id="upd-t" class="plain">Wind {update.version} is ready</h2>
-      <p class="sub">{update.phase === 'starting' ? 'Windows asks for permission to update Wind.' : 'Windows asks for permission, then Setup installs it and starts Wind again.'}</p>
+      <p class="sub">{update.phase === 'starting' ? starting : ready}</p>
       {#if update.note}<p class="meta warn">{update.note}</p>{/if}
       <div class="btns">
         <button type="button" class="chip" disabled={update.phase === 'starting'} onclick={hide}>Later</button>
@@ -77,7 +85,7 @@
       </div>
     {:else if update.phase === 'installing'}
       <h2 id="upd-t" class="plain">Updating Wind</h2>
-      <p class="sub">Setup is installing {update.version}. Wind starts again when it is done.</p>
+      <p class="sub">{installing(update.version)}</p>
       <div class="bar busy" role="progressbar" aria-label="Updating"><i></i></div>
     {:else if update.phase === 'checking'}
       <h2 id="upd-t" class="plain">Checking for updates</h2>

@@ -8,12 +8,15 @@
 //   window.__mac      the macStatus the mock host reports
 //   window.__refuse   keys the host refuses (answers configWriteFailed)
 //   window.__hostSend(msg)  push a message to the page, as the host's evaluateJavaScript does
-//   window.__upd      the answer to checkUpdate ({status, version, sizeMb, notes, installable}); none when unset
-//   window.__installPlan  what the host answers to installUpdate: [ [delayMs, msg], ... ] (updateProgress,
-//                     updateInstalled, updateFailed), played in order; cancelUpdate stops the rest
+//   window.__upd      the answer to checkUpdate ({status, version, sizeMb, notes, canInstall}); none when unset
+//   window.__dlPlan   what the host answers to downloadUpdate: [ [delayMs, msg], ... ] (updateProgress,
+//                     updateReady, updateFailed), played in order; cancelDownload stops the rest and
+//                     answers updateFailed {reason: 'cancelled'}
+//   window.__install  the result the host answers to installUpdate (updateInstall); 'started' when unset
 //
 // opts.values  config overrides; opts.mac  macStatus overrides; opts.init  inject window.__windInit
-// as the real host does (otherwise the first getSession asks with getConfig).
+// as the real host does (otherwise the first getSession asks with getConfig); 'update' adds openUpdate
+// 'check' (the startup check), and opts.openUpdate any other value ('failed:<version>').
 import { expect } from '@playwright/test';
 
 export const MAC_OK = { accessibility: true, screenRecording: true, zoomShortcuts: [], loginItem: false, logLevel: 1 };
@@ -23,14 +26,14 @@ export const MAC_OK = { accessibility: true, screenRecording: true, zoomShortcut
 export const BINDS = { zoomIn: 'mouse4,ctrl+opt+equal', zoomOut: 'mouse3,ctrl+opt+minus', quickZoom: 'ctrl+opt+z', inspect: 'ctrl+opt+i' };
 
 export async function mockHost(page, opts = {}) {
-  await page.addInitScript(({ values, mac, init, refuse, resume }) => {
+  await page.addInitScript(({ values, mac, init, refuse, resume, openUpdate }) => {
     window.__msgs = [];
     window.__live = { ...values };
     window.__mac = { ...mac };
     window.__refuse = refuse || [];
     window.__hostSend = (msg) => window.__windReceive && window.__windReceive(msg);
     const send = (msg) => queueMicrotask(() => window.__hostSend(msg));
-    if (init) window.__windInit = { values: { ...values }, runningModel: values.engine || 'zoom', mac: { ...mac }, resume: !!resume, openUpdate: init === 'update' };
+    if (init) window.__windInit = { values: { ...values }, runningModel: values.engine || 'zoom', mac: { ...mac }, resume: !!resume, openUpdate: openUpdate || (init === 'update' ? 'check' : '') };
     window.__windMock = (msg) => {
       window.__msgs.push(msg);
       if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live }, runningModel: window.__live.engine || 'zoom' });
@@ -39,12 +42,16 @@ export async function mockHost(page, opts = {}) {
         else window.__live[msg.key] = msg.value;
       } else if (msg.type === 'getMacStatus') send({ type: 'macStatus', ...window.__mac });
       else if (msg.type === 'checkUpdate') setTimeout(() => window.__hostSend({ type: 'updateInfo', current: '0.9.3', ...(window.__upd || { status: 'none' }) }), 30);
-      else if (msg.type === 'installUpdate') {
+      else if (msg.type === 'downloadUpdate') {
         let at = 0;
-        window.__installTimers = (window.__installPlan || []).map(([ms, m]) => setTimeout(() => window.__hostSend(m), at += ms));
-      } else if (msg.type === 'cancelUpdate') (window.__installTimers || []).forEach(clearTimeout);
+        window.__dlTimers = (window.__dlPlan || []).map(([ms, m]) => setTimeout(() => window.__hostSend(m), at += ms));
+      } else if (msg.type === 'cancelDownload') {
+        (window.__dlTimers || []).forEach(clearTimeout);
+        send({ type: 'updateFailed', reason: 'cancelled' });
+      } else if (msg.type === 'installUpdate') setTimeout(() => window.__hostSend({ type: 'updateInstall', result: window.__install || 'started' }), 30);
     };
-  }, { values: { ...BINDS, ...(opts.values || {}) }, mac: { ...MAC_OK, ...(opts.mac || {}) }, init: opts.init === 'update' ? 'update' : !!opts.init, refuse: opts.refuse, resume: !!opts.resume });
+  }, { values: { ...BINDS, ...(opts.values || {}) }, mac: { ...MAC_OK, ...(opts.mac || {}) }, init: opts.init === 'update' ? 'update' : !!(opts.init || opts.openUpdate),
+       refuse: opts.refuse, resume: !!opts.resume, openUpdate: opts.openUpdate || '' });
 }
 
 // Messages of one type the page posted.

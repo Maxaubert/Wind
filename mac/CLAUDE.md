@@ -22,7 +22,8 @@ How the macOS zoom behaves and why: `docs/architecture.md`. Keep it in step with
   `$shared/...`, and a change there must pass the Windows `ui/` suite too): `npm ci && npm run build`, `npx playwright test` (mock bridge, WebKit +
   Chromium), `npm run test:rules` (keybind rules and config defaults). Design: `docs/architecture.md`, Settings window.
 - `python3 scripts/e2e_update.py`: the in-app update end to end in a temporary install folder (never /Applications):
-  refusals (ad hoc, tampered, wrong team, version, digest), rollback, install and Restart. Run it after touching `Updater.swift`.
+  refusals (ad hoc, tampered, wrong team, version, digest), rollback and "did not install", Download and Restart to update.
+  Run it after touching `Updater.swift`.
 - `python3 scripts/e2e_settings.py`: the settings window in the test build (page writes, keybinds, setup).
 - `python3 scripts/e2e_settings_mouse.py`: the settings window ON SCREEN with real clicks and keys (select list, slider arrows),
   and no real cursor over it zoomed on render (Wind's own cursor sets, `ClearCursor.hookOwnSets`).
@@ -94,5 +95,7 @@ How the macOS zoom behaves and why: `docs/architecture.md`. Keep it in step with
   does not kill it. Sign it before the bundle with the same identity: the updater refuses a download whose WindGuard is not the team's.
 - The updater installs only a download signed by the running app's own team (read from its code) with the offered
   version; never add a fallback team or skip a check, and keep its feed and test hooks inside `#if WIND_TEST_CHANNEL`.
+- The update panel speaks Windows' protocol (`ui-shared/src/update/`, docs/architecture/09 Updates): no Mac-only
+  update messages. The Mac swaps the bundle before `updateReady`; `installUpdate` only quits and relaunches.
 - Accessibility calls never go on the main thread (`CaretTracker`'s `wind.ax` thread): each one waits for the app and stops the view.
 - Tests zoom the real screen; the owner allowed that for this machine.

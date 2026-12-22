@@ -9,12 +9,15 @@ and runs it from there. Fake newer versions of that app (a higher version in Inf
 with this Mac's Developer ID Application identity, zipped with ditto) are served by a local HTTP server
 together with a release list in GitHub's format; the test-only command `updatefeed` points the update
 check and the allowed download base at it (compiled only into test builds). The page is driven through
-its real panel (About, Check, Install, Restart) offscreen.
+its real panel (About, Check, Download, Restart to update) offscreen. The page speaks the shared update
+protocol (ui-shared/src/update/, as Windows): downloadUpdate -> updateProgress {got, total} -> updateReady or
+updateFailed {reason}; installUpdate -> updateInstall {result}.
 
-Checked: a release without the Developer ID marker offers Download only; ad hoc, tampered, Apple
-Development, wrong-version, wrong-digest and wrong-team (`updateteam`) downloads are refused with the app
-left as it was; a new version that does not start is rolled back by the relaunch helper and the old one
-opened again; a good download installs with real progress, Restart quits Wind and the helper opens the
+Checked: a release without the Developer ID marker opens the release page; ad hoc, tampered, Apple
+Development, wrong-version, wrong-digest and wrong-team (`updateteam`) downloads are refused (mismatch, the
+exact refusal in the log) with the app left as it was; a new version that does not start is rolled back by
+the relaunch helper, the old one opened again, and its Settings says the update did not install; a good
+download is checked and swapped in with real progress, Restart to update quits Wind and the helper opens the
 new version from the same path, with the Accessibility grant kept and the old bundle removed.
 
 Needs the Developer ID Application identity in the login keychain (scripts/build.sh signs with it). The
@@ -30,6 +33,7 @@ APP = os.path.join(APPS, "Wind.app")
 SRV = os.path.join(WORK, "srv")
 REPLY = os.path.join(D, "js.json")
 STATE = os.path.join(D, "state.json")
+LOG = os.path.expanduser("~/Library/Logs/Wind/test/wind.log")   # the test build's log (never the owner's)
 KEEP = "--keep" in sys.argv
 
 
@@ -152,8 +156,8 @@ const press = (name) => { const b = [...(dialog()?.querySelectorAll('button') ||
 
 
 def restart():
-    """Restart in the panel. Wind quits at once, so the page never answers: send it, do not wait."""
-    command("settings js " + base64.b64encode((PAGE + "press('Restart'); return true;").encode()).decode())
+    """Restart to update in the panel. Wind quits at once, so the page may never answer: send it, do not wait."""
+    command("settings js " + base64.b64encode((PAGE + "press('Restart to update'); return true;").encode()).decode())
 
 
 def open_panel():
@@ -170,19 +174,30 @@ const btn = await wait(() => q('[data-key="__checkUpdate"] button'), 4000);
 if (!btn) return { title: 'no Check button', buttons: [] };
 btn.click();
 await wait(() => /^Wind \d/.test(title()) || /up to date|Could not/.test(title()), 12000);
-return { title: title(), buttons: buttons() };
+return { title: title(), buttons: buttons(), text: dialog()?.textContent || '' };
 """, timeout=25)
 
 
-def install_and_wait():
-    """Install pressed; returns the end panel (title, reason, buttons) and the update messages seen."""
-    js(PAGE + "return press('Install');")
+def log_mark():
+    return os.path.getsize(LOG) if os.path.exists(LOG) else 0
+
+
+def log_since(mark):
+    with open(LOG, errors="replace") as f:
+        f.seek(mark)
+        return f.read()
+
+
+def download_and_wait():
+    """Download pressed; returns the end panel (title, text, buttons) and the update messages seen: ready
+    ("Wind <v> is ready") or a failure (Try again)."""
+    js(PAGE + "return press('Download');")
     # The swap waits for macOS's check of the new bundle; for these unnotarized test builds that is an online
     # lookup that took 80 s once (2026-12-21). A notarized, stapled release has its ticket offline.
     t = time.time() + 240
     while time.time() < t:
-        r = js(PAGE + "return { title: title(), reason: dialog()?.querySelector('.reason')?.textContent || '', buttons: buttons(), log: window.__updLog };")
-        if r["title"] in ("Update installed", "The update did not install"): return r
+        r = js(PAGE + "return { title: title(), text: dialog()?.textContent || '', buttons: buttons(), log: window.__updLog };")
+        if r["title"].endswith(" is ready") or "Try again" in r["buttons"]: return r
         time.sleep(0.3)
     return r
 
@@ -255,23 +270,30 @@ def main():
         ax0 = s0.get("axTrusted")
         ctl("settings offscreen on")
 
+        def installs_here(p):
+            return p["title"] == f"Wind {new}" and "Download" in p["buttons"] and "release page" not in p["text"]
+
         def case(name, url, expect_text, team=None):
             ctl(f"updatefeed {url} {base}")
             ctl(f"updateteam {team or 'off'}")
             p = open_panel()
-            if "Install" not in p["buttons"]:
-                check(f"{name}: Install offered", False, str(p)); return None
-            r = install_and_wait()
-            refused = r["title"] == "The update did not install"
-            check(f"{name}: refused", refused and expect_text in r["reason"], r["reason"] or r["title"])
-            check(f"{name}: release page offered, no Try again", "Download" in r["buttons"] and "Try again" not in r["buttons"], str(r["buttons"]))
+            if not installs_here(p):
+                check(f"{name}: Download installs in the panel (canInstall)", False, str(p)); return None
+            mark = log_mark()
+            r = download_and_wait()
+            check(f"{name}: refused as not the published file", r["title"] == "The download was not used", r["title"])
+            logged = log_since(mark)
+            check(f"{name}: the log says why", "update: failed (mismatch)" in logged and expect_text in logged,
+                  next((l for l in logged.splitlines() if "update: failed" in l), "no failure line"))
+            check(f"{name}: Try again offered", "Try again" in r["buttons"], str(r["buttons"]))
             check(f"{name}: the app is unchanged", version_of(APP) == cur and not os.path.exists(os.path.join(APP, "Contents/Resources/e2e-variant.txt")))
             return r
 
-        # Not installable (no Developer ID marker): Download only.
+        # Not installable (no Developer ID marker): Download opens the release page.
         ctl(f"updatefeed {feed('nomarker', new, base, good, good_sha, marker=False)} {base}")
         p = open_panel()
-        check("no Developer ID marker: Download only", p["title"] == f"Wind {new}" and "Download" in p["buttons"] and "Install" not in p["buttons"], str(p))
+        check("no Developer ID marker: Download opens the release page", p["title"] == f"Wind {new}" and "Download" in p["buttons"]
+              and "release page" in p["text"], str(p))
 
         case("ad hoc zip", feed("adhoc", new, base, adhoc, adhoc_sha), "not signed with a Developer ID")
         case("tampered zip", feed("tampered", new, base, tampered, tampered_sha), "signature is not valid")
@@ -286,8 +308,8 @@ def main():
         ctl(f"updatefeed {feed('broken', new, base, broken, broken_sha, digest=False)} {base}")
         ctl("updateteam off")
         p = open_panel()
-        r = install_and_wait() if "Install" in p["buttons"] else {"title": str(p)}
-        check("no digest: the notes' SHA-256 is used; a broken new version installs", r["title"] == "Update installed", r.get("reason") or r["title"])
+        r = download_and_wait() if installs_here(p) else {"title": str(p)}
+        check("no digest: the notes' SHA-256 is used; a broken new version is swapped in", r["title"] == f"Wind {new} is ready", r["title"])
         old_pid = s0.get("pid")
         restart()
         gone = wait_for(lambda: subprocess.run(["kill", "-0", str(old_pid)], capture_output=True).returncode != 0, 15)
@@ -298,18 +320,34 @@ def main():
         check("rollback: the failed bundle is gone", not os.path.exists(APP + ".failed"))
         if not back: return
         ctl("settings offscreen on")
+        # The relaunched old version opens Settings (offscreen in test builds) saying the update did not install.
+        failed = None
+        t = time.time() + 15
+        while time.time() < t and not failed:
+            try:
+                f = js(PAGE + "await wait(() => q('.app:not(.pending)') && dialog(), 3000); return { title: title(), text: dialog()?.textContent || '', buttons: buttons() };", timeout=6)
+                if f and f["title"]: failed = f
+            except RuntimeError: time.sleep(0.5)
+        check("rollback: Settings says the update did not install, with Try again", bool(failed) and failed["title"] == "The update did not install"
+              and f"Wind {cur} is still installed" in failed["text"] and "Try again" in failed["buttons"], str(failed))
+        pending = subprocess.run(["defaults", "read", "com.maxaubert.wind", "updatePending"], capture_output=True, text=True)
+        check("rollback: updatePending was read once and removed", pending.returncode != 0, pending.stdout.strip())
 
         # The real thing, through GitHub's redirect.
         ctl(f"updatefeed {feed('good', new, base, good, good_sha, url_path=f'redirect/good/Wind-mac-{new}.zip')} {base}")
         p = open_panel()
-        check("Developer ID release: Install offered", "Install" in p["buttons"] and "Download" not in p["buttons"], str(p))
-        r = install_and_wait()
-        check("installed", r["title"] == "Update installed", r.get("reason") or r["title"])
+        check("Developer ID release: Download installs in the panel (canInstall)", installs_here(p), str(p))
+        r = download_and_wait()
+        check("checked and swapped in: ready", r["title"] == f"Wind {new} is ready" and "Restart to update" in r["buttons"], r["title"])
         log = r.get("log") or []
         prog = [m for m in log if m["type"] == "updateProgress"]
-        ps = [m["p"] for m in prog]
-        check("real progress: every step, p only grows", {m["step"] for m in prog} == {0, 1, 2} and ps == sorted(ps)
-              and any(0 < m["p"] <= 0.55 and m["step"] == 0 for m in prog) and max(ps) >= 0.75, str(ps[:12]))
+        gots = [m["got"] for m in prog]
+        size = os.path.getsize(good)
+        check("real progress: bytes only grow, end at the zip's size, then ready",
+              gots == sorted(gots) and bool(prog) and prog[-1]["got"] == prog[-1]["total"] == size
+              and all(m["total"] == size for m in prog) and [m["type"] for m in log][-1] == "updateReady"
+              and not any(m["type"] in ("updateInstalled", "updateFailed") for m in log), str([(m["type"], m.get("got")) for m in log][:12]))
+        check("nothing restarts by itself", state(3) is not None and state(3).get("pid") == back.get("pid"))
         check("the new version is in place at the same path before the restart", version_of(APP) == new)
         run("codesign", "--verify", "--deep", "--strict", APP)
         backup = subprocess.run(["defaults", "read", "com.maxaubert.wind", "updateBackup"], capture_output=True, text=True).stdout.strip()

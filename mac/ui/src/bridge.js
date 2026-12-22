@@ -21,8 +21,10 @@ export function getSession() {
   if (init) {
     delete window.__windInit;
     if (init.mac) window.__windInitMac = init.mac;   // getMacStatus answers its first call from it
-    // openUpdate: Settings was opened by the startup update check (only ever in the injected first state).
-    return Promise.resolve({ values: init.values || {}, runningModel: init.runningModel || '', openUpdate: !!init.openUpdate });
+    // openUpdate (only ever in the injected first state): "check" when the startup update check opened Settings,
+    // "failed:<version>" after a restart to update that did not install, "" otherwise (as Windows' bridge).
+    const o = init.openUpdate;
+    return Promise.resolve({ values: init.values || {}, runningModel: init.runningModel || '', openUpdate: o === true ? 'check' : String(o || '') });
   }
   return new Promise(resolve => {
     const off = onMessage(m => {

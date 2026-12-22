@@ -115,45 +115,70 @@ struct UpdateTests {
         expect(UpdateCheck.assetURLAllowed("http://127.0.0.1:8123/good/Wind-mac-0.11.0.zip", version: "0.11.0", testBase: "http://127.0.0.1:8123/"))
         expect(!UpdateCheck.assetURLAllowed("http://127.0.0.1:8123/../x.zip", version: "0.11.0", testBase: "http://127.0.0.1:8123/"))
         expect(!UpdateCheck.assetURLAllowed("http://127.0.0.1:8123/good/x.zip", version: "0.11.0", testBase: ""))
-        // installable: marker, SHA, allowed link and a host that can install, all four.
+        // canInstall: marker, SHA, allowed link and a host that can install, all four.
         let good = UpdateCheck.Release(version: "0.11.0", whatsNew: "", zipBytes: 1, assetURL: url, sha256: sha, developerID: true)
-        expect(UpdateCheck.installable(good, hostCanInstall: true))
-        expect(!UpdateCheck.installable(good, hostCanInstall: false))
-        var g = good; g.developerID = false; expect(!UpdateCheck.installable(g, hostCanInstall: true))
-        g = good; g.sha256 = nil; expect(!UpdateCheck.installable(g, hostCanInstall: true))
-        g = good; g.assetURL = "https://evil.example/x.zip"; expect(!UpdateCheck.installable(g, hostCanInstall: true))
+        expect(UpdateCheck.canInstall(good, hostCanInstall: true))
+        expect(!UpdateCheck.canInstall(good, hostCanInstall: false))
+        var g = good; g.developerID = false; expect(!UpdateCheck.canInstall(g, hostCanInstall: true))
+        g = good; g.sha256 = nil; expect(!UpdateCheck.canInstall(g, hostCanInstall: true))
+        g = good; g.assetURL = "https://evil.example/x.zip"; expect(!UpdateCheck.canInstall(g, hostCanInstall: true))
         let a = UpdateCheck.answer(list("sha256:" + sha, body), current: "0.10.0", hostCanInstall: true)
-        expect(a["status"] as? String == "available" && a["installable"] as? Bool == true)
-        expect(UpdateCheck.answer(list("sha256:" + sha, body), current: "0.10.0")["installable"] as? Bool == false)
+        expect(a["status"] as? String == "available" && a["canInstall"] as? Bool == true && a["installable"] == nil)
+        expect(UpdateCheck.answer(list("sha256:" + sha, body), current: "0.10.0")["canInstall"] as? Bool == false)
+        // The download fetches the list again: what it installs, or the reason the panel shows.
+        let fresh = UpdateCheck.newestMacRelease(list("sha256:" + sha, body))!
+        expect(UpdateInstall.target(list("sha256:" + sha, body), current: "0.10.0", hostCanInstall: true) == .install(fresh))
+        expect(UpdateInstall.target(nil, current: "0.10.0", hostCanInstall: true) == .fail(.net))
+        expect(UpdateInstall.target(Data("[]".utf8), current: "0.10.0", hostCanInstall: true) == .fail(.net))
+        expect(UpdateInstall.target(list("sha256:" + sha, body), current: "0.11.0", hostCanInstall: true) == .fail(.none))
+        expect(UpdateInstall.target(list("sha256:" + sha, body), current: "0.10.0", hostCanInstall: false) == .fail(.manual))
+        expect(UpdateInstall.target(list(nil, "## What's new\n- a\n"), current: "0.10.0", hostCanInstall: true) == .fail(.manual))
     }
 
-    /// The install's steps, progress and cancel rules.
+    /// The shared update protocol's host side: download, check, swap, ready, restart; progress and cancel rules.
     func installMachine() {
-        expect(UpdateInstall.progress(step: 0, fraction: 0) == 0 && UpdateInstall.progress(step: 0, fraction: 1) == 0.55)
-        expect(UpdateInstall.progress(step: 1, fraction: 0) == 0.55 && abs(UpdateInstall.progress(step: 2, fraction: 0) - 0.75) < 1e-9)
-        expect(UpdateInstall.progress(step: 2, fraction: 1) == 1 && UpdateInstall.progress(step: 0, fraction: 7) == 0.55)
-        expect(UpdateInstall.progress(step: 0, fraction: -1) == 0 && UpdateInstall.progress(step: 0, fraction: .nan) == 0)
         var m = UpdateInstall.Machine()
-        expect(m.downloaded(0.5) == nil && m.verifying() == nil && m.installed() == nil)   // nothing before start
-        expect(m.start()?["type"] as? String == "updateProgress" && m.phase == .downloading)
-        expect(m.start() == nil)                                   // one install at a time
-        expect(m.downloaded(0.5)?["p"] as? Double == 0.275)
-        expect(m.downloaded(0.5) == nil && m.downloaded(0.501) == nil)   // no message without real progress
-        expect(m.downloaded(1)?["p"] as? Double == 0.55)
-        expect(m.installing() == nil)                              // never skips the check
-        expect(m.verifying()?["step"] as? Int == 1)
-        expect(m.cancel() && m.phase == .idle && m.p == 0)         // cancel while checking
-        _ = m.start(); _ = m.verifying()
-        expect(m.installing()?["step"] as? Int == 2)
-        expect(!m.cancel() && m.phase == .installing)              // the swap is never cancelled
-        expect(m.installed()?["type"] as? String == "updateInstalled" && m.phase == .installed)
-        expect(m.start() == nil && m.fail("x", retry: true) == nil)
+        expect(m.progress(got: 1, total: 10, now: 0) == nil && !m.verifying() && !m.swapping() && m.ready("1.0.0") == nil)   // nothing before start
+        expect(m.cancel() == nil && m.fail(.net) == nil && !m.install())
+        expect(m.start() == .begin && m.phase == .downloading)
+        expect(m.start() == .busy)                                  // one download at a time; its progress goes on
+        let p0 = m.progress(got: 0, total: 100, now: 1.0)
+        expect(p0?["type"] as? String == "updateProgress" && p0?["got"] as? Int64 == 0 && p0?["total"] as? Int64 == 100)
+        expect(m.progress(got: 10, total: 100, now: 1.05) == nil)   // about ten times a second
+        expect(m.progress(got: 20, total: 100, now: 1.11)?["got"] as? Int64 == 20)
+        expect(m.progress(got: 100, total: 100, now: 1.12)?["got"] as? Int64 == 100)   // the last one always goes
+        expect(m.progress(got: -1, total: 100, now: 5) == nil)
+        expect(!m.swapping())                                       // never skips the check
+        expect(m.verifying() && m.phase == .verifying)
+        expect(m.progress(got: 100, total: 100, now: 9) == nil)    // no progress after the download
+        let c = m.cancel()
+        expect(c?["type"] as? String == "updateFailed" && c?["reason"] as? String == "cancelled" && m.phase == .idle)
+        expect(m.start() == .begin && m.verifying() && m.swapping())
+        expect(m.cancel() == nil && m.phase == .swapping)           // the swap is never cancelled
+        expect(m.start() == .busy && !m.install())
+        let r = m.ready("0.11.0")
+        expect(r?["type"] as? String == "updateReady" && r?["version"] as? String == "0.11.0" && m.version == "0.11.0")
+        expect(m.start() == .ready && m.readyMessage["version"] as? String == "0.11.0")   // Download again: ready at once
+        expect(m.fail(.net) == nil && m.cancel() == nil)            // nothing undoes a swap from the page
+        expect(m.install() && m.phase == .restarting && !m.install())
+        m.installFailed()
+        expect(m.phase == .ready && m.install())                    // the helper did not start: Restart again
         var f = UpdateInstall.Machine()
         _ = f.start()
-        let msg = f.fail("No answer", retry: true)
-        expect(msg?["type"] as? String == "updateFailed" && msg?["reason"] as? String == "No answer" && msg?["retry"] as? Bool == true)
-        expect(f.phase == .failed("No answer") && !f.cancel())
-        expect(f.start() != nil)                                   // Try again
+        let msg = f.fail(.mismatch)
+        expect(msg?["type"] as? String == "updateFailed" && msg?["reason"] as? String == "mismatch" && f.phase == .idle)
+        expect(f.start() == .begin)                                 // Try again
+        for r in [UpdateInstall.FailReason.net, .mismatch, .disk, .cancelled, .none, .manual] {
+            expect(["net", "mismatch", "disk", "cancelled", "none", "manual"].contains(r.rawValue))
+        }
+        expect(UpdateInstall.installMessage(started: true) as NSDictionary == ["type": "updateInstall", "result": "started"] as NSDictionary)
+        expect(UpdateInstall.installMessage(started: false)["result"] as? String == "failed")
+        // The next launch after a restart to update: the same version runs (installed) or another (did not).
+        expect(UpdateInstall.pendingOutcome(pending: nil, current: "0.11.0") == nil)
+        expect(UpdateInstall.pendingOutcome(pending: "0.11.0", current: "0.11.0") == nil)
+        expect(UpdateInstall.pendingOutcome(pending: "0.11.0", current: "0.10.0") == "0.11.0")
+        expect(UpdateInstall.pendingOutcome(pending: "v0.11.0", current: "0.10.0") == "0.11.0")
+        expect(UpdateInstall.pendingOutcome(pending: "<script>", current: "0.10.0") == nil)   // only a version reaches the page
     }
 
     /// Which downloads may replace the running app.
