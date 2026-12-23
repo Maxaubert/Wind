@@ -69,6 +69,9 @@ enum Stall {
     nonisolated(unsafe) private static var lastCpu = 0.0
     nonisolated(unsafe) private(set) static var worstGap = 0.0
     nonisolated(unsafe) private(set) static var slowTicks = 0
+    /// Since the last health summary (read off the main thread there: counts, not exact).
+    nonisolated(unsafe) private(set) static var slowTotal = 0, worstTotal = 0.0
+    static func resetTotals() { slowTotal = 0; worstTotal = 0 }
     static let gapLimit = 0.020, stepLimit = 0.010
 
     private static var cpuNow: Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
@@ -96,9 +99,14 @@ enum Stall {
         if gap > gapLimit || step > stepLimit {
             slowTicks += 1
             worstGap = max(worstGap, gap)
+            slowTotal += 1; worstTotal = max(worstTotal, gap, step)
             let list = stages.map { String(format: "%@ %.1f", $0.0, $0.1 * 1000) }.joined(separator: ", ")
             let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
             Log.info(String(format: "slow tick: gap %.1f ms, step %.1f ms, main CPU %.1f ms, front %@; %@", gap * 1000, step * 1000, (cpu - lastCpu) * 1000, front, list))
+            // A stall the owner sees as a frozen view (a quarter second or more) goes in the health log too.
+            // Not over 5 s: a display asleep stops the link without pausing it, and the first tick after wake
+            // measured the whole sleep.
+            if max(gap, step) >= 0.25 && gap < 5 { Health.event("stall", String(format: "gapMs=%.0f stepMs=%.0f cpuMs=%.0f front=%@ stages=%@", gap * 1000, step * 1000, (cpu - lastCpu) * 1000, front, list.replacingOccurrences(of: " ", with: "_"))) }
         }
         stages.removeAll(keepingCapacity: true)
         lastAt = now; lastCpu = cpu
@@ -132,9 +140,11 @@ enum Watchdog {
     static func run(parent: pid_t) -> Never {
         signal(SIGTERM, SIG_IGN)
         while kill(parent, 0) == 0 { usleep(200_000) }
-        if SkyLight.isZoomed { SkyLight.reset() }
+        let macZoom = SkyLight.isZoomed
+        if macZoom { SkyLight.reset() }
         HIDGain.restoreSaved()
         CGDisplayRestoreColorSyncSettings()
+        Health.guardSaw(parent: parent, macZoom: macZoom)   // after the recovery: a log line never stands in its way
         exit(0)
     }
 }

@@ -65,6 +65,8 @@ final class ClearCursor: @unchecked Sendable {
     private var resetCount = 0              // transparent sets after another process's set (tests)
     private var foreignCount = 0
     private var nilReads = 0                // the current cursor could not be read (MB32): treated as foreign
+    private var refusedSets = 0             // Wind's transparent set read back as another cursor: refused, or raced (Health)
+    private var nilReadBacks = 0            // ... read back as nothing (nil)
     private var ownCount = 0                // Wind's own windows' cursor sets turned transparent at the source (tests)
     private var beatTimer: Timer?
     /// Wind's transparent cursor. Its size and hotspot are its signature: a read of the system cursor
@@ -74,7 +76,19 @@ final class ClearCursor: @unchecked Sendable {
     private let clear = NSCursor(image: NSImage(size: ClearCursor.clearSize, flipped: false) { _ in true }, hotSpot: ClearCursor.clearHot)
 
     /// Seed changes seen and transparent re-sets so far (tests).
-    var counts: [Int] { lock.lock(); defer { lock.unlock() }; return [foreignCount, resetCount, ownCount, nilReads] }
+    var counts: [Int] { lock.lock(); defer { lock.unlock() }; return [foreignCount, resetCount, ownCount, nilReads, refusedSets, nilReadBacks] }
+
+    /// Wind's main thread is quiet and the app's cursor is shown on purpose (Health).
+    var isStalled: Bool { lock.lock(); defer { lock.unlock() }; return active && stalled }
+
+    /// For a health event: the poll's state now.
+    var diagnostics: String {
+        lock.lock(); defer { lock.unlock() }
+        return "clear=\(active ? 1 : 0) stalled=\(stalled ? 1 : 0) repeatHidden=\(repeatHidden ? 1 : 0) oursKnown=\(ours != 0 ? 1 : 0) appSets=\(foreignCount) clearSets=\(resetCount) nilReads=\(nilReads) refusedSets=\(refusedSets) nilReadBacks=\(nilReadBacks)"
+    }
+
+    /// Wind's transparent cursor, by its signature (Health's sampler, off the main thread).
+    static func isClearShape(_ c: NSCursor) -> Bool { c.image.size == clearSize && c.hotSpot == clearHot }
 
     /// True while the real cursor is shown transparent.
     var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
@@ -164,9 +178,10 @@ final class ClearCursor: @unchecked Sendable {
         // taking it as Wind's would leave the app's cursor showing unzoomed until its next set. 0 never
         // matches, so the poll handles it as an app's set. Read outside the lock: it is a WindowServer
         // round trip (up to 10 ms) and the main thread takes this lock every tick.
-        let clearNow = NSCursor.currentSystem.map(isClear) == true
+        let back = NSCursor.currentSystem
+        let clearNow = back.map(isClear) == true
         lock.lock()
-        if session == mine { ours = clearNow ? seed : 0 }
+        if session == mine { ours = clearNow ? seed : 0; if !clearNow { if back == nil { nilReadBacks += 1 } else { refusedSets += 1 } } }
         lock.unlock()
         return true
     }
@@ -254,12 +269,25 @@ final class ClearCursor: @unchecked Sendable {
         return true
     }()
 
+    #if WIND_TEST_CHANNEL
+    /// Test builds (`leaktest on`): the poll stops re-setting the transparent cursor and the arrow is set, a
+    /// real leak the health sampler must report (scripts/health_truth.py).
+    nonisolated(unsafe) static var testFreeze = false
+    func testLeak(_ on: Bool) {
+        ClearCursor.testFreeze = on
+        if on, let orig = ClearCursor.originalSet { orig(NSCursor.arrow, ClearCursor.setSel) }
+    }
+    #endif
+
     private func poll(session s: Int) {
         lock.lock(); var last = ours; lock.unlock()     // 0 (start's set raced with an app's): look at once
         var quick = false, hidden = false
         let (slow, fast) = ClearCursor.pollUs
         while true {
             usleep(quick ? fast : slow)                 // faster while an app is setting its cursor
+            #if WIND_TEST_CHANNEL
+            if ClearCursor.testFreeze { continue }
+            #endif
             lock.lock()
             guard active, session == s else { lock.unlock(); return }
             let now = CACurrentMediaTime()
@@ -276,7 +304,7 @@ final class ClearCursor: @unchecked Sendable {
             }
             if stale {
                 // Wind's main thread is stuck: show the app's cursor until it is back.
-                if !wasStalled { (app ?? NSCursor.arrow).set(); Log.info("clear cursor: main thread quiet 1.5 s, the app's cursor shown") }
+                if !wasStalled { (app ?? NSCursor.arrow).set(); Health.event("clear-stall", "main thread quiet 1.5 s, the app's cursor shown") }
                 continue
             }
             let seed = SkyLight.cursorSeed

@@ -23,7 +23,9 @@ import AppKit
 final class PointerTakeover {
     static let shared = PointerTakeover()
     /// Main thread: a mode that takes the pointer over is up (as of the last poll).
-    private(set) var active = false
+    private(set) var active = false { didSet { PointerTakeover.activeNow = active } }
+    /// `active` for other threads (the health sampler): a copy, read without the main thread.
+    nonisolated(unsafe) private(set) static var activeNow = false
     /// Called on the main thread when `active` changes.
     var onChange: ((Bool) -> Void)?
     private let q = DispatchQueue(label: "wind.takeover", qos: .userInitiated)
