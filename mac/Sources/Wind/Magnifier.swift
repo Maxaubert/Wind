@@ -725,7 +725,7 @@ final class Magnifier {
         }
     }
     private var coverBusy = false
-    private let coverQueue = DispatchQueue(label: "wind.cover", qos: .utility)
+    private let coverQueue = DispatchQueue(label: "wind.cover", qos: .userInitiated)   // utility: a busy Mac starved the read (280 ms per call while panning, 2026-12-23)
 
     // MARK: tick
 
