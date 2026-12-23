@@ -19,6 +19,7 @@ final class WindCursor {
     private let image = CALayer()
     private var lastCheck = 0.0
     private var lastSeed: UInt32 = 0
+    private(set) var shapeChanges = 0           // test state: the drawn shape changed this many times
     private var key: Data?
     private var shapeGen = -2                       // ClearCursor's shape counter last read
     private var hotSpot = CGPoint.zero
@@ -76,7 +77,7 @@ final class WindCursor {
                 let img = cur.image
                 let k = img.cursorKey                   // same size and hotspot can be another cursor
                 if k != key {
-                    key = k; size = img.size; hotSpot = cur.hotSpot
+                    key = k; size = img.size; hotSpot = cur.hotSpot; shapeChanges += 1
                     var r = CGRect(origin: .zero, size: img.size)
                     var cg = img.cgImage(forProposedRect: &r, context: nil, hints: nil)
                     #if WIND_TEST_CHANNEL

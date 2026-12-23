@@ -529,7 +529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "focusedWindow": focusedWindowTitle(), "keyFocusApp": keyFocusApp(),
             "screen": [CGDisplayBounds(CGMainDisplayID()).width, CGDisplayBounds(CGMainDisplayID()).height],
             "cursorVisible": SkyLight.cursorVisible, "look": [mag.inspectLookPoint.x, mag.inspectLookPoint.y],
-            "drawn": DrawZoom.shared.visible, "aboveOverlay": DrawZoom.ownersAboveOverlay(),
+            "drawn": DrawZoom.shared.visible, "windShapes": mag.windCursor.shapeChanges, "aboveOverlay": DrawZoom.ownersAboveOverlay(),
             // Visible = what the owner sees: shown by the hide count and the system cursor not Wind's
             // transparent one (read back, so a set refused over the Dock shows up as visible).
             // Shown alone = what SwiftUI hover checks (it must stay true while Wind draws the cursor).
