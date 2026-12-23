@@ -321,6 +321,7 @@ final class Magnifier {
         if bindsSuspended && [.flagsChanged, .scrollWheel].contains(type) { return pass }
         if bindsSuspended, let r = suspendedEvent(type, e) { return r }
         let now = CACurrentMediaTime()
+        ClearCursor.poke(now)                       // any input: the cursor poll looks fast again
         // Render pan smoothing: a click lands where the (smoothed) cursor is drawn. macOS is not zoomed on
         // render, so the location is plain desktop points. Only presses and releases: at this tap a moved
         // location also moves the pointer, and rewriting every move would keep pulling it back.

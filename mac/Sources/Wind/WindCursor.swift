@@ -18,6 +18,7 @@ final class WindCursor {
     private var panel: NSPanel?
     private let image = CALayer()
     private var lastCheck = 0.0
+    private var lastSeed: UInt32 = 0
     private var key: Data?
     private var shapeGen = -2                       // ClearCursor's shape counter last read
     private var hotSpot = CGPoint.zero
@@ -53,15 +54,19 @@ final class WindCursor {
             // render's now; giving it back here left it showing next to the drawn one (owner 2026-11-02).
             else if !DrawZoom.shared.drawsCursor { SkyLight.forceHidden = false; SkyLight.restoreWanted() }
         }
-        guard on, let p else { panel?.orderOut(nil); drawnAt = nil; return }
+        // An already hidden panel is left alone: an orderOut is a WindowServer call (about 0.1 ms) on every tick.
+        guard on, let p else { if panel?.isVisible == true { panel?.orderOut(nil) }; drawnAt = nil; return }
         let panel = self.panel ?? make()
         let now = CACurrentMediaTime()
         // macOS can show the real cursor again (entering the Dock, an app switch): checked every frame
         // (one shared-memory byte), not every 0.1 s, so it never shows for more than a frame.
         SkyLight.hideRealCursor(clear: false)
-        // The shape (arrow, I-beam, ...) changes rarely; an app's new cursor is drawn at once.
-        if now - lastCheck > 0.1 || ClearCursor.shared.generation != shapeGen {
-            lastCheck = now
+        // The shape (arrow, I-beam, ...) changes rarely; an app's new cursor is drawn at once. Read only when some
+        // process set a cursor (the seed, one shared byte) or once a second: the read every 0.1 s was 2.5 ms median
+        // and 12 ms p99 of the tick on macOS's zoom (2026-12-23 swarm, s-tick-2).
+        let seed = SkyLight.cursorSeed
+        if now - lastCheck > 1 || (seed != lastSeed && now - lastCheck > 0.1) || ClearCursor.shared.generation != shapeGen {
+            lastCheck = now; lastSeed = seed
             if WindCursor.probe {
                 if key == nil {
                     key = Data([1]); size = CGSize(width: 12, height: 12); hotSpot = CGPoint(x: 6, y: 6)
@@ -69,7 +74,7 @@ final class WindCursor {
                 }
             } else if let cur = currentShape() {
                 let img = cur.image
-                let k = img.tiffRepresentation          // same size and hotspot can be another cursor
+                let k = img.cursorKey                   // same size and hotspot can be another cursor
                 if k != key {
                     key = k; size = img.size; hotSpot = cur.hotSpot
                     var r = CGRect(origin: .zero, size: img.size)

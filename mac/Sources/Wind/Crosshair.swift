@@ -28,7 +28,7 @@ final class Crosshair {
 
     /// Show at a desktop point (global, top-left origin) for a zoom level; nil hides it.
     func show(at p: CGPoint?, level: Double) {
-        guard let p else { panel?.orderOut(nil); drawnAt = nil; return }
+        guard let p else { if panel?.isVisible == true { panel?.orderOut(nil) }; drawnAt = nil; return }   // no call per tick
         let panel = self.panel ?? make()
         if let d = drawnAt, panel.isVisible, d == p, pathLevel == max(1, level) { return }
         place(p, level: level, panel: panel)

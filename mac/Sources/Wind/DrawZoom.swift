@@ -113,6 +113,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var latestBuffer: CVPixelBuffer?          // its buffer, held so the capture does not reuse it under a pass
     private var idleStop: DispatchWorkItem?
     private var lastCursorCheck = 0.0
+    private var lastCursorSeed: UInt32 = 0
     private var cursorKey: Data?
     private var cursorGen = -2                      // ClearCursor's shape counter last drawn
     private var cursorHotSpot = CGPoint.zero
@@ -646,7 +647,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         if let cur = sys {
             let img = cur.image
             // Same size and hotspot can still be another cursor (resize, badges): compare pixels.
-            let key = img.tiffRepresentation
+            let key = img.cursorKey
             if key != cursorKey {
                 cursorKey = key; cursorSize = img.size; cursorHotSpot = cur.hotSpot
                 var r = CGRect(origin: .zero, size: img.size)
@@ -691,8 +692,12 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         // Something else gave the real cursor back while the overlay shows a picture (Wind's cursor on
         // macOS's zoom going off right after a handover back): take it again at once.
         if haveFrame && !SkyLight.forceHidden && !lockUp { takeCursor() }
-        if now - lastCursorCheck > 0.1 && SkyLight.forceHidden {   // the shape (arrow, I-beam, ...) changes rarely
-            lastCursorCheck = now
+        // The shape (arrow, I-beam, ...) changes rarely. With ClearCursor on, its generation below says when; else
+        // only when some process set a cursor (the seed, one shared byte) or once a second: reading the cursor
+        // every 0.1 s was 2.5 ms median and 12 ms p99 of the tick (2026-12-23 swarm, s-tick-2).
+        let seed = SkyLight.cursorSeed
+        if SkyLight.forceHidden && (now - lastCursorCheck > 1 || (ClearCursor.shared.generation == -1 && seed != lastCursorSeed && now - lastCursorCheck > 0.1)) {
+            lastCursorCheck = now; lastCursorSeed = seed
             shapeDue = true
         }
         // An app set a new cursor (ClearCursor kept it): draw it this tick, not at the next 0.1 s check.

@@ -355,7 +355,7 @@ final class ShotPanel {
     private weak var shot: WindShot?
 
     func show(_ s: WindShot?, level lv: Double) {
-        guard let s, s.active, s.cross != nil else { panel?.orderOut(nil); return }
+        guard let s, s.active, s.cross != nil else { if panel?.isVisible == true { panel?.orderOut(nil) }; return }   // no call per tick
         shot = s; level = max(1, lv)
         let panel = self.panel ?? make()
         place(panel)

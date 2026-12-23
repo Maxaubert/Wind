@@ -32,6 +32,15 @@ import QuartzCore
 // with a hide of its own (the hide count is per process, so it balances with the main thread's): each is a
 // WindowServer call of 10-30 ms as windows change, too long for the tick. SwiftUI hover is off only for
 // that long, and an app under a banner gets no moves.
+extension NSImage {
+    /// The pixels of the representation that gets drawn: what a cursor compare needs. tiffRepresentation encoded
+    /// every representation (about 0.3 ms and 580 KB per arrow; this is about 5 us and 18 KB, 2026-12-23 swarm).
+    var cursorKey: Data? {
+        var r = CGRect(origin: .zero, size: size)
+        return cgImage(forProposedRect: &r, context: nil, hints: nil)?.dataProvider?.data as Data?
+    }
+}
+
 final class ClearCursor: @unchecked Sendable {
     static let shared = ClearCursor()
 
@@ -279,12 +288,36 @@ final class ClearCursor: @unchecked Sendable {
     }
     #endif
 
+    // Quiet looks (2026-12-23 swarm, s-idle-1): with no input for a second, no app setting its cursor for two and
+    // nothing hidden, the poll waits 4 ms instead of 250 us: 3500 wakeups a second down to about 250 while zoomed and
+    // still. Any input (the tap, `poke`) ends the wait at once, so while anything moves or types the looks stay at
+    // 250 us, which is what the glimpse rates were measured at. An app changing its cursor with no input at all (a
+    // button appearing under a resting pointer) is caught within 4 ms instead of 0.25.
+    nonisolated(unsafe) private static var lastInput = 0.0
+    nonisolated(unsafe) private static var quietWaiting = false
+    private static let wake = DispatchSemaphore(value: 0)
+    static let quietAfter = 1.0, quietUs: UInt32 = 4000
+
+    /// Input came (the event tap, main thread): leave a quiet wait now.
+    static func poke(_ now: Double) {
+        lastInput = now
+        if quietWaiting { quietWaiting = false; wake.signal() }
+    }
+
     private func poll(session s: Int) {
         lock.lock(); var last = ours; lock.unlock()     // 0 (start's set raced with an app's): look at once
         var quick = false, hidden = false
         let (slow, fast) = ClearCursor.pollUs
         while true {
-            usleep(quick ? fast : slow)                 // faster while an app is setting its cursor
+            let t = CACurrentMediaTime()
+            lock.lock(); let calm = t - lastForeign > 2 && t >= busyUntil && !stalled; lock.unlock()
+            if calm && !hidden && t - ClearCursor.lastInput > ClearCursor.quietAfter && ClearCursor.quietUs > slow {
+                ClearCursor.quietWaiting = true
+                _ = ClearCursor.wake.wait(timeout: .now() + .microseconds(Int(ClearCursor.quietUs)))
+                ClearCursor.quietWaiting = false
+            } else {
+                usleep(quick ? fast : slow)             // faster while an app is setting its cursor
+            }
             #if WIND_TEST_CHANNEL
             if ClearCursor.testFreeze { continue }
             #endif
@@ -321,7 +354,7 @@ final class ClearCursor: @unchecked Sendable {
             let current = NSCursor.currentSystem
             if let c = current, !isClear(c) {
                 guard setClear(session: s) else { return }   // first: the app's cursor is on screen until then
-                let key = c.image.tiffRepresentation    // pixels: same size and hotspot can be another cursor
+                let key = c.image.cursorKey             // pixels: same size and hotspot can be another cursor
                 lock.lock()
                 resetCount += 1; last = ours
                 if active && session == s {
