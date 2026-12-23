@@ -44,7 +44,7 @@ flowchart LR
 | `WindTray.exe` | Tray icon and flyout, a separate non-UIAccess process | below |
 
 **Settings travel only through `magnifier.ini`.** Everything hot-reloads, the engine
-(`model`) included. See [08](08-config-profiles.md).
+(`model`) included. See [08](08-config.md).
 
 **The tray is a separate process because Wind.exe is UIAccess.** Windows stacks a UIAccess
 process's popups above almost everything, including the magnified cursor and the Snipping Tool
@@ -93,7 +93,7 @@ build's include path.
 | Cursor and lock | `cursor/` | `cursor_mapper.*`, `lock_detector.*`, `drag_follow.h`, `gain_learner.h`, `cursor_sprite.*`, `cursor_blanker.*`, `cursor_decode.*`, `sprite_layer.h`, `crosshair.*`, `cursor_lock.*`, `inspect_focus.h`, `game_cursor.h`, `pan_glide.h` |
 | Tracking | `track/` | `focus_track.*`, `view_target.h`, `view_glide.h`, `detached_view.h`, `edge_pan.h`, `caret_rect.h`, `caret_skip.h`, `track_filter.h`, `java_bridge*`, `focus_identity.h` |
 | Zoom | `zoom/` | `zoom_controller.*` |
-| Config and profiles | `config/` | `config.*`, `config_path.h`, `ini_edit.*`, `profiles.*`, `profiles_io.h`, `profile_switch.h` |
+| Config and actions | `config/` | `config.*`, `config_path.h`, `ini_edit.*`, `ini_keys.*`, `ini_io.h`, `actions.*`, `wind_launch.h` |
 | Tray (core side) | `tray/` | `tray_host.*`, `tray_ipc.h`, `tray_items.*`, `tray_status.h` |
 | Tray helper (`WindTray.exe`) | `tray_app/` | `main.cpp`, `flyout_*`, `tray_*`, `engine_dropdown.cpp`, `svg_path.h` |
 | Settings host | `config_ui/` | `main.cpp`, `bridge_json.h`, `wind_watchdog.h`, `webview_recover.h` |

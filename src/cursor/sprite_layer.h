@@ -22,14 +22,40 @@ inline constexpr int kSpriteHighBand = 16;
 
 // autoEnabled: the cursorBandAuto setting. highAvailable: the band-16 window exists (needs
 // UIAccess; without it there is only the low window). foregroundBand: GetWindowBand of the
-// foreground window, 0 when unknown.
-inline SpriteLayer PickSpriteLayer(bool autoEnabled, bool highAvailable, int foregroundBand) {
+// foreground window, 0 when unknown. underUiAccess: another program's band-2 window overlaps the
+// sprite (#645, ChatGPT Skydive), or a shell input panel (band 3) is open: Windows orders band 2 above band 16, so only the low window, in
+// the same band, can be raised over it.
+inline SpriteLayer PickSpriteLayer(bool autoEnabled, bool highAvailable, int foregroundBand,
+                                   bool underUiAccess = false) {
     if (!autoEnabled || !highAvailable) return SpriteLayer::Low;
+    if (underUiAccess) return SpriteLayer::Low;
     // Something above every band we can reach owns the foreground (the snip overlay, band 17):
     // the high window would be covered, the low one is the one that shows.
     if (foregroundBand > kSpriteHighBand) return SpriteLayer::Low;
     return SpriteLayer::High;
 }
+
+// ZBID_UIACCESS: where a UIAccess program's topmost windows land.
+inline constexpr int kUiAccessBand = 2;
+
+// Arrow flashes (#645). Some windows answer every mouse move with the arrow and then their own shape
+// (ChatGPT Skydive's text box: arrow and I-beam alternate, arrow phases up to about 90 ms as polled
+// per tick). Drawn as polled, the sprite flickers between two shapes with different hotspots. So
+// going BACK to the arrow waits until the arrow has been seen for kArrowSettleMs without a break;
+// every other shape change shows at once.
+inline constexpr unsigned long long kArrowSettleMs = 120;
+struct ArrowSettle {
+    bool pending = false;
+    unsigned long long sinceMs = 0;
+    // True: keep the shape on screen this tick. shownOther: it is a drawn, non-arrow shape.
+    bool hold(bool seenArrow, bool shownOther, unsigned long long nowMs) {
+        if (!seenArrow || !shownOther) { pending = false; return false; }
+        if (!pending) { pending = true; sinceMs = nowMs; }
+        if (nowMs - sinceMs < kArrowSettleMs) return true;
+        pending = false;
+        return false;
+    }
+};
 
 // The legacy sprite's canvas for a cursor shape of native size natW x natH with its hotspot
 // (review #494). Pointer sizes above 64 px are common for magnifier users (Mouse pointer size 4+,

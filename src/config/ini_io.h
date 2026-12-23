@@ -1,26 +1,18 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
-// Win32 I/O for profiles (thin; paths, UTF-8, atomic read/write and listing: tests/test_profiles_io.cpp).
-// MUST be included AFTER <windows.h>. Shared by Wind.exe (tray + migration) and WindConfig.exe
-// (bridge handlers) so both always resolve the same profiles directory next to the resolved ini.
+// Win32 I/O for the live ini (paths, UTF-8, atomic read/write, the start-up pass): tests/test_ini_io.cpp.
+// MUST be included AFTER <windows.h>. Shared by Wind.exe, WindTray.exe and WindConfig.exe.
 #pragma once
 #include <string>
-#include <vector>
-#include <fstream>
-#include <sstream>
 #include <algorithm>
 #include <map>
-#include "profiles.h"
+#include "ini_keys.h"
 #include "ini_edit.h"
+#include "actions.h"     // MigrateAppLists
 #include "config.h"   // MigrateWheelMods (pure)
 #include "config_path.h"   // UserDataDir
 #include "tray_ipc.h"      // kIniWriteMutexName
 namespace wind {
-inline std::wstring ProfilesDirFromIni(const std::wstring& iniPath) {
-    size_t slash = iniPath.find_last_of(L"\\/");
-    std::wstring dir = (slash == std::wstring::npos) ? L"." : iniPath.substr(0, slash);
-    return dir + L"\\profiles";
-}
 inline std::wstring WidenUtf8(const std::string& s) {
     int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
     std::wstring w(n, L'\0');
@@ -32,24 +24,6 @@ inline std::string NarrowUtf8(const std::wstring& w) {
     std::string s(n, '\0');
     if (n) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
     return s;
-}
-inline std::vector<std::wstring> ListProfileFiles(const std::wstring& dir) {
-    std::vector<std::wstring> names;
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW((dir + L"\\*.ini").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return names;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        // The pattern also matches 8.3 short names, so "Work.ini_bak" (short name WORK~1.INI) would
-        // come back here: accept only a long name that really ends in ".ini".
-        std::wstring n = fd.cFileName;
-        if (n.size() > 4 && _wcsicmp(n.c_str() + n.size() - 4, L".ini") == 0)
-            names.push_back(n.substr(0, n.size() - 4));  // strip ".ini"
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    std::sort(names.begin(), names.end(),
-              [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
-    return names;
 }
 // REPLACE WINDOW (field 2026-10-07: tray slider drags reset the whole ini to defaults). The writers
 // replace the ini atomically (WriteTextFileAtomic), but for a moment around each MoveFileEx the
@@ -180,7 +154,7 @@ inline IniUpdate UpdateIniKeys(const std::wstring& path, const std::map<std::str
 }
 // Sweep the temp files a killed process left behind (WriteTextFileAtomic's "<file>.ini.<pid>.tmp"):
 // the installer force-kills WindConfig.exe and Wind can crash between the write and the rename.
-// Looks in the ini's folder and in profiles\. A live writer's temp exists for milliseconds, so
+// Looks in the ini's folder. A live writer's temp exists for milliseconds, so
 // anything older than a minute that is not ours is litter.
 inline void SweepStaleIniTmp(const std::wstring& iniPath) {
     size_t slash = iniPath.find_last_of(L"\\/");
@@ -188,7 +162,7 @@ inline void SweepStaleIniTmp(const std::wstring& iniPath) {
     FILETIME nowFt; GetSystemTimeAsFileTime(&nowFt);
     ULARGE_INTEGER now; now.LowPart = nowFt.dwLowDateTime; now.HighPart = nowFt.dwHighDateTime;
     const ULONGLONG minute = 60ULL * 10000000ULL;
-    for (const std::wstring& dir : { iniDir, ProfilesDirFromIni(iniPath) }) {
+    for (const std::wstring& dir : { iniDir }) {
         WIN32_FIND_DATAW fd{};
         HANDLE h = FindFirstFileW((dir + L"\\*.tmp").c_str(), &fd);
         if (h == INVALID_HANDLE_VALUE) continue;
@@ -203,80 +177,14 @@ inline void SweepStaleIniTmp(const std::wstring& iniPath) {
         FindClose(h);
     }
 }
-// Live-bound contract, switch-time half: capture the CURRENT live settings into the OUTGOING
-// profile's file before a switch overwrites the live ini. The setConfig mirror covers every write
-// made through the Settings app, but hand edits via the "Edit config file" button reach only the
-// live ini - without this capture a profile switch would silently discard them. Skips cleanly when
-// there is no active profile or its file is gone (pre-migration / externally deleted).
-inline void MirrorLiveToActiveProfile(const std::wstring& iniPath, const std::string& liveText) {
-    auto vals = ReadIniValues(liveText);
-    auto it = vals.find("profile");
-    if (it == vals.end() || it->second.empty()) return;
-    std::wstring pp = ProfilesDirFromIni(iniPath) + L"\\" + WidenUtf8(it->second) + L".ini";
-    if (GetFileAttributesW(pp.c_str()) == INVALID_FILE_ATTRIBUTES) return;
-    WriteTextFileAtomic(pp, MakeProfileText(liveText));
-}
-
-// First-run migration: no profiles dir -> the user's current settings BECOME "Default" and the live
-// ini gets profile=Default. Runs before the tick loop records the ini mtime, so the write does not
-// trigger a spurious hot-reload. Idempotent: the dir existing (even empty) means never seed again -
-// which is why a failed Default.ini capture rolls the (still empty) dir back, so the seed retries on
-// the next launch instead of leaving a permanent half-migrated state. Returns true when the profiles
-// dir exists afterwards (already seeded, or seeded now); false when the seed failed and was rolled
-// back, so a caller must not create the dir itself (that would set the latch with no Default.ini).
-inline bool EnsureProfilesSeeded(const std::wstring& iniPath) {
-    SweepStaleIniTmp(iniPath);
-    std::wstring dir = ProfilesDirFromIni(iniPath);
-    if (GetFileAttributesW(dir.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
-    // ERROR_ALREADY_EXISTS: another process created the dir in the race; it owns the seed.
-    if (!CreateDirectoryW(dir.c_str(), nullptr)) return GetLastError() == ERROR_ALREADY_EXISTS;
-    std::string live;
-    // First run: no ini yet. Seed from the documented default template (what LoadConfig would have
-    // created), so the live ini is the commented file users expect rather than the single line
-    // "profile=Default" that TryLoadConfig would then accept as an existing, complete ini.
-    const bool iniMissing = GetFileAttributesW(iniPath.c_str()) == INVALID_FILE_ATTRIBUTES;
-    const bool readOk = ReadLiveIni(iniPath, live);
-    if (readOk && iniMissing) live = DefaultIniText();
-    if (!readOk ||
-        !WriteTextFileAtomic(dir + L"\\Default.ini", MakeProfileText(live))) {
-        RemoveDirectoryW(dir.c_str());   // dir is still empty; retry the whole seed next launch
-        return false;
-    }
-    WriteTextFileAtomic(iniPath, UpdateIniText(live, "profile", "Default"));
-    return true;
-}
-// One-time ini migrations (#318), run at start before ResetSessionToProfile: zoomWheelMods moves into
-// the zoom button slots (MigrateWheelMods) in the live ini AND in every profile file, so the session
-// never reads as "unsaved" because only one side was migrated. Returns the number of files rewritten;
-// `blocked` counts files whose zoom slots were full (zoomWheelMods kept, the core still honours it).
-struct IniMigrationResult { int rewritten = 0; int blocked = 0; };
-inline IniMigrationResult MigrateIniFiles(const std::wstring& iniPath) {
-    IniMigrationResult res;
-    // Tray-menu keys moved into profiles (2026-11-21): once, each profile without them takes the live
-    // layout, then the live ini gets the marker. Only when the live ini reads (a locked one waits).
-    std::string live;
-    const bool trayPending = ReadTextFileOk(iniPath, live) && !ReadIniValues(live).count(kTrayInProfilesKey);
-    auto one = [&](const std::wstring& path, bool isProfile) {
-        std::string text;
-        if (!ReadTextFileOk(path, text)) return;
-        WheelMigration m = MigrateWheelMods(text);
-        if (m.blocked) ++res.blocked;
-        bool warm = false, tray = false;
-        m.text = MigrateWarmScale(m.text, &warm);
-        if (trayPending && isProfile) m.text = AddMissingTrayKeys(m.text, live, &tray);
-        if ((m.changed || warm || tray) && WriteTextFileAtomic(path, m.text)) ++res.rewritten;
-    };
-    const std::wstring dir = ProfilesDirFromIni(iniPath);
-    for (const auto& n : ListProfileFiles(dir)) one(dir + L"\\" + n + L".ini", true);
-    one(iniPath, false);
-    if (trayPending) {
-        std::string now;
-        if (ReadTextFileOk(iniPath, now)) WriteTextFileAtomic(iniPath, UpdateIniText(now, kTrayInProfilesKey, "1"));
-    }
-    return res;
-}
+// The start-up pass over the live ini, before anything parses it. Creates the documented default file
+// when there is none, runs the one-time migrations (wheel binds #318, Warmth scale, the app lists into
+// Actions rules, the profile keys) and puts the session-only screen colour back to its defaults, unless
+// session.keep marks a restart Wind triggered itself. An unreadable ini is left alone. The file is
+// copied to <ini>.before-0.34 once, before the change that replaced profiles with Actions.
+struct IniStartResult { bool migrated = false; bool wheelBlocked = false; bool kept = false; bool colourReset = false; };
 // %LOCALAPPDATA%\Wind\session.keep: written by the host right before a restart Wind triggers itself
-// (engine change, profile switch with a model change) so the next start keeps the unsaved session.
+// (an engine change) so the next start keeps the session-only screen colour.
 inline std::wstring SessionKeepPath() { return UserDataDir() + L"\\session.keep"; }
 // %LOCALAPPDATA%\Wind\running.model: what the Wind process can run, written at its start. "live" =
 // both engines are up, so any `model` applies on the config reload; "render" / "transform" = only
@@ -292,28 +200,32 @@ inline bool EngineSwitchesLive() {
     return s == "live";
 }
 
-// Settings session model: the live ini is the session, the active profile file is the saved state.
-// A plain start discards unsaved changes by rewriting the live ini from the profile (globals kept),
-// and puts the session-only screen colour (kSessionKeys) back to its defaults.
-// A self-triggered restart leaves session.keep behind; it is consumed here and the session survives.
-inline void ResetSessionToProfile(const std::wstring& iniPath) {
-    std::wstring keep = SessionKeepPath();
-    if (GetFileAttributesW(keep.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        DeleteFileW(keep.c_str());
-        return;
+inline IniStartResult PrepareIniAtStart(const std::wstring& iniPath) {
+    IniStartResult res;
+    SweepStaleIniTmp(iniPath);
+    const std::wstring keep = SessionKeepPath();
+    res.kept = GetFileAttributesW(keep.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (res.kept) DeleteFileW(keep.c_str());
+    IniWriteLock lock;
+    std::string text;
+    if (!ReadLiveIni(iniPath, text)) return res;
+    if (GetFileAttributesW(iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        WriteTextFileAtomic(iniPath, DefaultIniText());
+        return res;
     }
-    std::string live;
-    if (!ReadLiveIni(iniPath, live)) return;
-    std::string out = ResetSessionKeys(live);
-    auto vals = ReadIniValues(out);
-    auto it = vals.find("profile");
-    if (it != vals.end() && !it->second.empty()) {
-        std::wstring pp = ProfilesDirFromIni(iniPath) + L"\\" + WidenUtf8(it->second) + L".ini";
-        std::string profile;
-        if (GetFileAttributesW(pp.c_str()) != INVALID_FILE_ATTRIBUTES && ReadTextFileOk(pp, profile) &&
-            SessionDiffers(out, profile))
-            out = MakeLiveText(profile, out, it->second);
+    const WheelMigration wheel = MigrateWheelMods(text);
+    res.wheelBlocked = wheel.blocked;
+    const std::string older = MigrateWarmScale(wheel.text, nullptr);
+    const std::string migrated = DropProfileKeys(MigrateAppLists(older));
+    if (migrated != older) {
+        const std::wstring backup = iniPath + L".before-0.34";
+        if (GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES && !WriteTextFileAtomic(backup, text))
+            return res;   // no safety copy, no change: the next start tries again
     }
-    if (out != live) WriteTextFileAtomic(iniPath, out);
+    res.migrated = migrated != text;
+    const std::string out = res.kept ? migrated : ResetSessionKeys(migrated);
+    res.colourReset = out != migrated;
+    if (out != text) WriteTextFileAtomic(iniPath, out);
+    return res;
 }
 }  // namespace wind

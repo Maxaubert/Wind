@@ -11,8 +11,11 @@
 #include "tray_ipc.h"
 #include "config.h"
 #include "config_path.h"
-#include "profiles_io.h"
+#include "ini_io.h"
 #include "tray_pin.h"
+#include "update_check.h"
+#include "update_install.h"
+#include "version.h"
 #include <shellapi.h>
 #include <cwchar>
 #include <string>
@@ -102,6 +105,59 @@ static DWORD ParseWindPid(const wchar_t* cmd) {
     return (DWORD)wcstoul(p, nullptr, 10);
 }
 
+// The update check at startup (#650). A while after Wind starts, ask GitHub for the newest release; when it
+// is newer, open Settings on the update panel, because most users never open Settings by themselves.
+// At most once a day per version (update.last next to the ini), since the tray restarts with every Wind
+// restart. updateTest=1 in the ini pretends there is an update, for testing the window.
+//
+// After a restart to update (#655) Settings asked Setup for a version and wrote it to update.pending.
+// This is the first Wind start after Setup. When it worked, Wind simply runs the new version (owner,
+// 2026-12-21: no "Updated" notice); when it did not, Settings opens and says so.
+static DWORD WINAPI UpdateCheckThread(LPVOID) {
+    const std::string pending = wind::TakePendingUpdate();
+    const std::string outcome = wind::PendingOutcome(pending, WIND_VERSION_STR);
+    if (!outcome.empty()) {
+        wind::Log(wind::LogLevel::Info, "tray", "update to %s: %s", pending.c_str(), outcome.c_str());
+        if (outcome == "updated") { wind::ClearDownloadedInstallers(); return 0; }   // a failed one stays for Try again
+        Sleep(1500);   // let Wind come up first
+        int v[3];
+        wind::ParseVersion(pending, v);
+        const std::wstring args = L"--update-failed " + std::to_wstring(v[0]) + L"." + std::to_wstring(v[1]) + L"." + std::to_wstring(v[2]);
+        ShellExecuteW(nullptr, L"open", (wind::ExeDir() + L"\\WindConfig.exe").c_str(), args.c_str(), wind::ExeDir().c_str(), SW_SHOW);
+        return 0;
+    }
+    Sleep(8000);   // let Wind and the desktop settle first
+    std::string ini;
+    const bool test = wind::ReadLiveIni(wind::ResolveIniPath(), ini) && wind::ReadIniValues(ini)["updateTest"] == "1";
+    std::string version;
+    if (test) version = "test";
+    else {
+        std::string json;
+        if (!wind::FetchLatestRelease(json)) { wind::Log(wind::LogLevel::Info, "tray", "update check: no answer"); return 0; }
+        const wind::ReleaseInfo r = wind::ParseLatestRelease(json);
+        if (!wind::IsNewerVersion(r.version, WIND_VERSION_STR)) {
+            wind::Log(wind::LogLevel::Info, "tray", "update check: %s is the newest", WIND_VERSION_STR);
+            return 0;
+        }
+        version = r.version;
+    }
+    // Once a day per version.
+    SYSTEMTIME st; GetLocalTime(&st);
+    char day[16]; snprintf(day, sizeof day, "%04u%02u%02u", st.wYear, st.wMonth, st.wDay);
+    const std::string stamp = version + " " + day;
+    std::wstring dir = wind::ResolveIniPath();
+    dir = dir.substr(0, dir.find_last_of(L"\\/"));
+    const std::wstring lastPath = dir + L"\\update.last";
+    std::string last;
+    wind::ReadTextFileOk(lastPath, last);
+    while (!last.empty() && (last.back() == '\n' || last.back() == '\r')) last.pop_back();
+    if (last == stamp && !test) return 0;
+    wind::WriteTextFileAtomic(lastPath, stamp + "\n");
+    wind::Log(wind::LogLevel::Info, "tray", "update check: %s available, opening Settings", version.c_str());
+    ShellExecuteW(nullptr, L"open", (wind::ExeDir() + L"\\WindConfig.exe").c_str(), L"--update", wind::ExeDir().c_str(), SW_SHOW);
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     // Direct2D / WIC need COM; the flyout lives on this (main) thread.
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -163,6 +219,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
         return 1;
     }
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    if (HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, nullptr, 0, nullptr)) CloseHandle(t);
     // Explorer runs at the same integrity, but allow the broadcast explicitly in case it does not.
     ChangeWindowMessageFilterEx(hwnd, g_taskbarCreated, MSGFLT_ALLOW, nullptr);
     // Watch the ini folder (Settings replaces the file atomically, so the name changes too).

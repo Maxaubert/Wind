@@ -11,6 +11,7 @@
 #include "WebView2.h"
 #include <shlwapi.h>
 #include <commdlg.h>
+#include <algorithm>
 #include <string>
 #include <fstream>
 #include <sstream>
@@ -22,13 +23,18 @@
 #include "mpo_boot.h"
 #include "config_path.h"
 #include "config.h"
-#include "profiles.h"
-#include "profiles_io.h"
+#include "ini_io.h"
 #include "logging.h"
 #include "tray_ipc.h"   // kQuitEventName
-#include "profile_switch.h"   // SwitchProfile, LaunchWindExe, session.keep: shared with the tray
+#include "wind_launch.h"   // LaunchWindExe, session.keep: shared with the tray
 #include "flyout_palettes.h"   // the theme colours (generated): the window background
 #include <vector>
+#include <winioctl.h>
+#include "update_check.h"
+#include "update_install.h"
+#include <atomic>
+#include <mutex>
+#include "version.h"
 #include "resource.h"
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -54,16 +60,17 @@ static const UINT WM_APP_DIAG_DONE = WM_APP + 0x32;   // lParam = new std::wstri
 // Hand keyboard focus to the page (#514); wParam = COREWEBVIEW2_MOVE_FOCUS_REASON. Posted by the
 // MoveFocusRequested handler and by a second launch (the single-instance path, another process).
 static const UINT WM_APP_FOCUS_PAGE = WM_APP + 0x33;
+// The update panel (#650). UPDATE_DONE: lParam = new std::string, the updateInfo message for the page.
+// SHOW_UPDATE: a second launch with --update (from the tray's startup check) asks this window to show it.
+static const UINT WM_APP_UPDATE_DONE = WM_APP + 0x34;
+static const UINT WM_APP_SHOW_UPDATE = WM_APP + 0x35;
+// How Settings was asked to open the update panel: "" (not), "check" (--update, the startup check) or
+// "failed:<version>" (--update-failed <version>, after a restart to update that did not install; WindTray
+// reads update.pending). Used once, by the first page load.
+static std::string g_openUpdate;
 static bool g_exporting = false;                       // a diagnostics export is running (UI thread only)
 static void CreateWebView(HWND hwnd);
 static HWND g_hwnd = nullptr;
-// Unsaved-changes guard (issue #164). The UI owns "dirty" (it knows what is staged vs saved), so it
-// mirrors the flag here and WM_CLOSE asks the UI to confirm instead of closing. Kept in the host
-// rather than purely in the web layer because Alt+F4 and the system menu never reach the web UI's
-// own title-bar button. g_forceClose is the escape hatch for closes that must NOT be blocked:
-// "Discard" from the confirm dialog, and the watchdog closing us because Wind itself exited.
-static bool g_dirty = false;
-static bool g_forceClose = false;
 
 // Is the Wind.exe magnifier process running? Uses a Toolhelp process-name scan, which works across
 // integrity levels (the deployed Wind.exe is UIAccess/higher IL than this normal-IL config host, so
@@ -101,107 +108,17 @@ static std::wstring IniPath() {
     static std::wstring cached = wind::ResolveIniPath();
     return cached;
 }
-// ReadIni/WriteFileAtomic/Widen/Narrow are thin aliases over the shared profiles_io.h
+// ReadIni/Widen/Narrow are thin aliases over the shared ini_io.h
 // helpers so both binaries keep ONE implementation of each (they diverged once already).
 // ReadIni is the CHECKED read of the live ini: false when it exists but stays unreadable (another
 // process is mid-replace), "" with true when it is missing. Never read the ini as an empty string on
 // failure: the page would load every setting as its default and a write would persist that.
 static bool ReadIni(std::string& out) { return wind::ReadLiveIni(IniPath(), out); }
-// Delegates to the shared helper so both processes use the same per-process temp naming (Wind.exe's
-// tray switch writes the same ini; a shared "<ini>.tmp" would let the temp writes clobber each other).
-static bool WriteFileAtomic(const std::wstring& path, const std::string& text) {
-    return wind::WriteTextFileAtomic(path, text);
-}
 static std::wstring Widen(const std::string& s) { return wind::WidenUtf8(s); }
 static std::string Narrow(const std::wstring& w) { return wind::NarrowUtf8(w); }
-// ---- Profiles (spec 2026-08-12): the host owns all profile file ops ------------------------------
-// Current profile list as UTF-8 names + the active pointer from the live ini.
-static std::vector<std::string> ProfileNamesUtf8() {
-    std::vector<std::string> out;
-    for (const auto& w : wind::ListProfileFiles(wind::ProfilesDirFromIni(IniPath())))
-        out.push_back(wind::NarrowUtf8(w));
-    return out;
-}
-static std::wstring ProfilePath(const std::string& name) {
-    return wind::ProfilesDirFromIni(IniPath()) + L"\\" + wind::WidenUtf8(name) + L".ini";
-}
-// Every profile mutation replies with the refreshed list so the UI never has to guess. `push` marks
-// an UNSOLICITED update (the tray switched profiles under us); the bridge's request helpers skip
-// pushed messages so they can never be mistaken for the reply to an in-flight request.
-static void PostProfiles(ICoreWebView2* wv, bool ok, const std::string& err, bool push = false) {
-    // The active pointer comes from a checked read. On a failed read the last good value is shown
-    // (an empty one reads as a profile switch to nothing), and an unsolicited push is skipped.
-    static std::string lastGoodActive;
-    {
-        std::string live;
-        if (ReadIni(live)) lastGoodActive = wind::ReadIniValues(live)["profile"];
-        else if (push) return;
-    }
-    std::string out = "{\"type\":\"profiles\",\"names\":[";
-    bool first = true;
-    for (const auto& n : ProfileNamesUtf8()) {
-        if (!first) out += ",";
-        first = false;
-        out += "\"" + JsonEscape(n) + "\"";
-    }
-    out += "],\"active\":\"" + JsonEscape(lastGoodActive) + "\",\"ok\":" + (ok ? "true" : "false") +
-           ",\"error\":\"" + JsonEscape(err) + (push ? "\",\"push\":true}" : "\"}");
-    wv->PostWebMessageAsJson(Widen(out).c_str());
-}
-// Names arriving over the bridge become file paths; anything the pure validator rejects (traversal
-// characters, reserved names, dots) must never reach ProfilePath.
-static bool SafeName(const std::string& n) { return wind::ProfileNameError(n).empty(); }
-// Rewrite the live ini from a profile file (globals preserved). The steps, the relaunch for a
-// single-engine Wind and the rollback are shared with the tray (wind::SwitchProfile,
-// profile_switch.h); this maps the result to the page's messages. A create-from-current passes
-// mirrorOutgoing=false: its unsaved changes belong to the new profile, not the old one.
-static std::string DoSwitchProfile(const std::string& name, bool mirrorOutgoing = true) {
-    if (!SafeName(name)) return "Invalid profile name";
-    const wind::ProfileSwitchResult r = wind::SwitchProfile(IniPath(), ProfilePath(name), name, mirrorOutgoing);
-    switch (r.error) {
-    case wind::ProfileSwitchError::None: break;
-    case wind::ProfileSwitchError::FileMissing: return "Profile file is missing";
-    case wind::ProfileSwitchError::ReadFailed: return "Could not read the profile file";
-    case wind::ProfileSwitchError::Corrupt: return r.reason;
-    case wind::ProfileSwitchError::LiveUnreadable: return "Could not read the config file";
-    case wind::ProfileSwitchError::WriteFailed: return "Could not write the config file";
-    }
-    if (r.relaunchFailed) return "Switched, but restarting Wind failed; kept the current model";
-    return "";
-}
-// New-profile validation: trimmed name must pass the pure rules and be unique. The
-// filesystem probe is the authority for collisions (NTFS folds Unicode case; our pure check only
-// folds ASCII, so "CAFE\xcc\x81" vs "cafe\xcc\x81" is caught here, not by ProfileNameTaken).
-static std::string ValidateNewName(const std::string& name) {
-    std::string err = wind::ProfileNameError(name);
-    if (!err.empty()) return err;
-    if (wind::ProfileNameTaken(name, ProfileNamesUtf8())) return "A profile with that name already exists";
-    if (GetFileAttributesW(ProfilePath(name).c_str()) != INVALID_FILE_ATTRIBUTES)
-        return "A profile with that name already exists";
-    return "";
-}
-
-// ---- Session model (spec 2026-10-01): live ini = session, active profile file = saved state ------
-static std::string ActiveProfileName(const std::string& liveText) {
-    auto vals = wind::ReadIniValues(liveText);
-    auto it = vals.find("profile");
-    return it == vals.end() ? std::string() : it->second;
-}
-// `"values":{...},"saved":{...},"profiles":{"names":[...],"active":"..."}` (no outer braces): shared
-// by getConfig, discardSession and the window.__windInit injection. `saved` is the active profile's
-// values merged over the live globals; it equals `values` when there is no readable profile file.
+// `"values":{...}` and the running engine (no outer braces): shared by getConfig and the
+// window.__windInit injection.
 static std::string SessionPayload(const std::string& live) {
-    auto values = wind::ReadIniValues(live);
-    const std::string active = ActiveProfileName(live);
-    auto saved = values;
-    std::string prof;
-    if (!active.empty() && SafeName(active) &&
-        GetFileAttributesW(ProfilePath(active).c_str()) != INVALID_FILE_ATTRIBUTES &&
-        wind::ReadTextFileOk(ProfilePath(active), prof))
-        saved = wind::ReadIniValues(wind::MakeLiveText(prof, live, active));
-    std::string names = "["; bool first = true;
-    for (const auto& n : ProfileNamesUtf8()) { if (!first) names += ","; first = false; names += "\"" + JsonEscape(n) + "\""; }
-    names += "]";
     // The engine the live Wind process actually runs (it writes running.model at start). Only trusted
     // while Wind is up; otherwise the next start loads the ini, so the page falls back to that.
     std::string running;
@@ -210,9 +127,11 @@ static std::string SessionPayload(const std::string& live) {
         // "live": both engines are up and any engine applies without a restart (no Restart button).
         if (running != "render" && running != "transform" && running != "live") running.clear();
     }
-    return "\"values\":" + JsonObjectOf(values) + ",\"saved\":" + JsonObjectOf(saved) +
-           (running.empty() ? std::string() : ",\"runningModel\":\"" + running + "\"") +
-           ",\"profiles\":{\"names\":" + names + ",\"active\":\"" + JsonEscape(active) + "\"}";
+    // --update is used once: a recovered or reloaded page must not open the update panel again.
+    const std::string openUpdate = g_openUpdate;
+    g_openUpdate.clear();
+    return (openUpdate.empty() ? std::string() : "\"openUpdate\":\"" + openUpdate + "\",") + "\"values\":" + JsonObjectOf(wind::ReadIniValues(live)) +
+           (running.empty() ? std::string() : ",\"runningModel\":\"" + running + "\"");
 }
 static std::string UiPaletteOf(const std::string& live) {
     auto v = wind::ReadIniValues(live);
@@ -262,20 +181,118 @@ static void DropInitScript() {
 static ULONGLONG g_launchTick = 0;
 static bool g_loggedNav = false, g_loggedReady = false;
 
-// Reply to getConfig / discardSession with the session, or with configUnreadable when the ini cannot
-// be read right now (the page retries; it must never be handed an empty ini as "all defaults").
-// `extra` is appended to either reply as further JSON fields (discardSession's "discarded").
-static void PostConfig(ICoreWebView2* wv, const std::string& extra = std::string()) {
+// Reply to getConfig with the settings, or with configUnreadable when the ini cannot be read right now
+// (the page retries; it must never be handed an empty ini as "all defaults").
+static void PostConfig(ICoreWebView2* wv) {
     std::string live;
     if (!ReadIni(live)) {
         wind::Log(wind::LogLevel::Warn, "config", "getConfig: ini unreadable");
-        wv->PostWebMessageAsJson(Widen("{\"type\":\"configUnreadable\"" + extra + "}").c_str());
+        wv->PostWebMessageAsJson(L"{\"type\":\"configUnreadable\"}");
         return;
     }
-    wv->PostWebMessageAsJson(Widen("{\"type\":\"config\"," + SessionPayload(live) + extra + "}").c_str());
+    wv->PostWebMessageAsJson(Widen("{\"type\":\"config\"," + SessionPayload(live) + "}").c_str());
 }
 // Diagnostics export (flush, copy every log and minidump, zip through PowerShell) takes seconds and
 // up to ~31 s worst case, so it runs on a worker thread; the window thread gets the result by message.
+// Alpha releases may be installed only by a dev build (build.bat with WIND_DEV=1), for testing.
+#ifdef WIND_DEV
+static const bool kAllowAlpha = true;
+#else
+static const bool kAllowAlpha = false;
+#endif
+// Hands a message for the page to the window thread (any thread).
+static void PostToPage(const std::string& msg) {
+    auto* out = new std::string(msg);
+    if (!g_hwnd || !PostMessageW(g_hwnd, WM_APP_UPDATE_DONE, 0, reinterpret_cast<LPARAM>(out))) delete out;
+}
+// Check for updates: GitHub's newest release against this build, off the UI thread. updateTest=1 in the
+// ini answers "test", and the page then shows a pretend update.
+static DWORD WINAPI UpdateCheckThread(LPVOID) {
+    std::string ini, msg;
+    if (wind::ReadLiveIni(IniPath(), ini) && wind::ReadIniValues(ini)["updateTest"] == "1") {
+        msg = wind::UpdateInfoJson("test", WIND_VERSION_STR);
+    } else {
+        std::string json;
+        const bool got = wind::FetchLatestRelease(json);
+        const wind::ReleaseInfo r = got ? wind::ParseLatestRelease(json) : wind::ReleaseInfo{};
+        if (!got) {
+            msg = wind::UpdateInfoJson("error", WIND_VERSION_STR);
+        } else {
+            msg = wind::IsNewerVersion(r.version, WIND_VERSION_STR)
+                      ? wind::UpdateInfoJson("available", WIND_VERSION_STR, &r, wind::CanInstall(r, kAllowAlpha))
+                      : wind::UpdateInfoJson("none", WIND_VERSION_STR);
+        }
+    }
+    PostToPage(msg);
+    return 0;
+}
+
+// Updating from inside Wind (#655). One download at a time; Cancel sets g_dlCancel. The installer that
+// finished and matched is remembered (g_ready*) for Restart to update. The release answer is fetched
+// again for every download, because a push to main refreshes the installer under the same version.
+static std::atomic<bool> g_dlBusy{ false }, g_dlCancel{ false }, g_installBusy{ false };
+static std::mutex g_readyLock;
+static std::wstring g_readyPath;
+static std::string g_readySha, g_readyVersion;
+static DWORD WINAPI DownloadUpdateThread(LPVOID) {
+    std::string json, fail;
+    wind::ReleaseInfo r;
+    if (!wind::FetchLatestRelease(json)) fail = "net";
+    else {
+        r = wind::ParseLatestRelease(json);
+        if (!wind::IsNewerVersion(r.version, WIND_VERSION_STR)) fail = "none";
+        else if (!wind::CanInstall(r, kAllowAlpha)) fail = "manual";
+    }
+    if (fail.empty()) {
+        const std::wstring dest = wind::InstallerPathFor(r.tag);
+        ULONGLONG last = 0;
+        const auto res = wind::DownloadInstaller(r, kAllowAlpha, dest, g_dlCancel, [&](long long got, long long total) {
+            const ULONGLONG now = GetTickCount64();
+            if (got != total && now - last < 100) return;   // about ten times a second is enough for the bar
+            last = now;
+            PostToPage("{\"type\":\"updateProgress\",\"got\":" + std::to_string(got) + ",\"total\":" + std::to_string(total) + "}");
+        });
+        switch (res) {
+            case wind::DownloadResult::Ok: {
+                std::lock_guard<std::mutex> lk(g_readyLock);
+                g_readyPath = dest; g_readySha = r.installerSha256; g_readyVersion = r.version;
+                break;
+            }
+            case wind::DownloadResult::Cancelled: fail = "cancelled"; break;
+            case wind::DownloadResult::NetError: fail = "net"; break;
+            case wind::DownloadResult::Mismatch: fail = "mismatch"; break;
+            case wind::DownloadResult::DiskError: fail = "disk"; break;
+        }
+        wind::Log(wind::LogLevel::Info, "config", "update download %s: %s", r.version.c_str(), fail.empty() ? "ready" : fail.c_str());
+    }
+    PostToPage(fail.empty() ? "{\"type\":\"updateReady\",\"version\":\"" + r.version + "\"}"
+                            : "{\"type\":\"updateFailed\",\"reason\":\"" + fail + "\"}");
+    g_dlBusy = false;
+    return 0;
+}
+// Restart to update: run the checked installer with /UPDATE. The admin prompt blocks ShellExecuteEx,
+// so this runs off the UI thread. Setup then closes Wind and Settings and starts Wind again;
+// session.keep keeps the screen colour across that restart, as for Wind's own restarts.
+static DWORD WINAPI InstallUpdateThread(LPVOID) {
+    std::wstring path; std::string sha, version;
+    {
+        std::lock_guard<std::mutex> lk(g_readyLock);
+        path = g_readyPath; sha = g_readySha; version = g_readyVersion;
+    }
+    std::string result = "failed";
+    if (!path.empty()) {
+        wind::WriteSessionKeep();
+        const auto res = wind::StartInstaller(path, sha, version);
+        result = res == wind::LaunchResult::Started ? "started" : res == wind::LaunchResult::Refused ? "refused"
+               : res == wind::LaunchResult::Mismatch ? "mismatch" : "failed";
+        if (res != wind::LaunchResult::Started) wind::ClearSessionKeep();
+        if (res == wind::LaunchResult::Mismatch) { std::lock_guard<std::mutex> lk(g_readyLock); g_readyPath.clear(); }
+        wind::Log(wind::LogLevel::Info, "config", "update install %s: %s", version.c_str(), result.c_str());
+    }
+    PostToPage("{\"type\":\"updateInstall\",\"result\":\"" + result + "\"}");
+    g_installBusy = false;
+    return 0;
+}
 static DWORD WINAPI ExportDiagnosticsThread(LPVOID) {
     auto* zip = new std::wstring(wind::ExportDiagnosticsToDesktop());
     if (!g_hwnd || !PostMessageW(g_hwnd, WM_APP_DIAG_DONE, 0, reinterpret_cast<LPARAM>(zip))) delete zip;
@@ -301,21 +318,19 @@ static void OnReady() {
     }
     FocusPage(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);   // the page is painted: put the keyboard in it
 }
-static void OnSetConfig(ICoreWebView2* wv, const std::string& j, const std::string& type) {
+static void OnSetConfig(ICoreWebView2* wv, const std::string& j) {
     std::string key = JsonField(j, "key"), value = JsonField(j, "value");
     // The page is ours, but the bridge still refuses a key that is not a plain identifier and a
     // value that would split the line (CR/LF/NUL): either would let a message plant another key.
     if (!wind::IsSafeIniKey(key) || !wind::IsSafeIniValue(value)) {
-        wind::Log(wind::LogLevel::Warn, "config", "%s: refused an unsafe key or value", type.c_str());
+        wind::Log(wind::LogLevel::Warn, "config", "setConfig: refused an unsafe key or value");
         return;
     }
     {
         // Checked (issue #274): this is the path every slider, toggle and keybind takes, and a
         // failed write (AV lock, a sharing violation on the replace) used to vanish - the page
         // showed the new value while the ini kept the old one. Tell the page, which says so.
-        // setConfig writes the live ini (the session) only; the profile file changes on Save.
-        std::string live;
-        if (wind::UpdateIniKeys(IniPath(), { { key, value } }, &live) != wind::IniUpdate::Ok) {
+        if (wind::UpdateIniKeys(IniPath(), { { key, value } }) != wind::IniUpdate::Ok) {
             wind::Log(wind::LogLevel::Warn, "config", "setConfig: writing %s=%s failed",
                       key.c_str(), value.c_str());
             wv->PostWebMessageAsJson(
@@ -323,81 +338,13 @@ static void OnSetConfig(ICoreWebView2* wv, const std::string& j, const std::stri
             return;
         }
         if (key == "uiPalette") ApplyWindowTheme();
-        if (type == "setConfigPersist") {
-            // Keybind captures: also written straight into the active profile so they survive
-            // a later Discard or restart while other changes stay unsaved. Only this one key
-            // moves; the rest of the profile file stays as saved.
-            // A failed read (a lock past the read budget) or write must reach the page like a
-            // live-ini failure does (audit #575): otherwise the bind silently reverts on Discard or
-            // the next start. No active profile, or no profile file yet, is not a failure.
-            const std::string active = ActiveProfileName(live);
-            std::string prof;
-            if (!active.empty() && SafeName(active) &&
-                GetFileAttributesW(ProfilePath(active).c_str()) != INVALID_FILE_ATTRIBUTES) {
-                const char* failed = nullptr;
-                if (!wind::ReadTextFileOk(ProfilePath(active), prof)) failed = "read";
-                else if (!wind::WriteTextFileAtomic(ProfilePath(active), wind::UpdateProfileKey(prof, key, value)))
-                    failed = "write";
-                if (failed) {
-                    wind::Log(wind::LogLevel::Warn, "config", "setConfigPersist: profile %s of %s failed",
-                              failed, key.c_str());
-                    wv->PostWebMessageAsJson(
-                        Widen("{\"type\":\"configWriteFailed\",\"key\":\"" + JsonEscape(key) + "\"}").c_str());
-                }
-            }
-        }
     }
-}
-static void OnSaveSession(ICoreWebView2* wv) {
-    // Save: the live session (profile-scoped keys) becomes the active profile file.
-    std::string live;
-    const bool readOk = ReadIni(live);
-    const std::string active = ActiveProfileName(live);
-    const bool ok = readOk && !active.empty() && SafeName(active) &&
-                    wind::WriteTextFileAtomic(ProfilePath(active), wind::MakeProfileText(live));
-    if (!ok) wind::Log(wind::LogLevel::Warn, "config", "saveSession failed (profile '%s')", active.c_str());
-    wv->PostWebMessageAsJson(
-        Widen(std::string("{\"type\":\"sessionSaved\",\"ok\":") + (ok ? "true" : "false") + "}").c_str());
-}
-static void OnDiscardSession(ICoreWebView2* wv) {
-    // Discard: the live ini goes back to the saved profile (globals kept); reply with fresh state.
-    // "discarded":false when the session is still there (ini or profile unreadable, or the write
-    // failed): the page must then stop, or a following switch would mirror the unsaved session into
-    // the outgoing profile and turn Discard into Save. No active profile or no profile file means
-    // there is no saved state to go back to (and nothing a switch would mirror into): not a failure.
-    bool ok = false;
-    DWORD err = 0;   // captured under the lock: the lock release and later calls overwrite it
-    {
-        wind::IniWriteLock iniLock;   // item 71
-        std::string live;
-        if (!ReadIni(live)) {
-            err = GetLastError();
-        } else {
-            const std::string active = ActiveProfileName(live);
-            std::string prof;
-            if (active.empty() || !SafeName(active) ||
-                GetFileAttributesW(ProfilePath(active).c_str()) == INVALID_FILE_ATTRIBUTES)
-                ok = true;
-            else if (!wind::ReadTextFileOk(ProfilePath(active), prof))
-                err = GetLastError();
-            else {
-                ok = WriteFileAtomic(IniPath(), wind::MakeLiveText(prof, live, active));
-                if (!ok) err = GetLastError();
-            }
-        }
-    }
-    if (!ok) wind::Log(wind::LogLevel::Warn, "config", "discardSession failed (err=%lu)", err);
-    PostConfig(wv, ok ? ",\"discarded\":true" : ",\"discarded\":false");
 }
 static void OnWindowAction(ICoreWebView2* wv, const std::string& j) {
     std::string action = JsonField(j, "action");
     if (action == "minimize") ShowWindow(g_hwnd, SW_MINIMIZE);
     else if (action == "maximize") ShowWindow(g_hwnd, IsZoomed(g_hwnd) ? SW_RESTORE : SW_MAXIMIZE);   // the title bar button toggles
-    else if (action == "close") {
-        // "force" is the Discard path from the confirm dialog: skip the guard, do not re-ask.
-        if (JsonField(j, "force") == "1") { g_forceClose = true; g_dirty = false; }
-        PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
-    }
+    else if (action == "close") PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
     else if (action == "quitWind") {
         // Onboarding was closed (X) without completing: end the whole Wind app, not just this
         // window. Signal the magnifier via a named event, NOT a window message: the deployed
@@ -414,14 +361,35 @@ static void OnWindowAction(ICoreWebView2* wv, const std::string& j) {
         // evicts the incumbent via the Local\Wind_QuitRequest handshake. On failure the
         // incumbent is untouched (it is only ever signalled BY a successfully started instance),
         // so report back rather than leaving the user with a silently ignored button.
-        // session.keep first: this restart is ours, so the unsaved session must survive it.
+        // session.keep first: this restart is ours, so the screen colour must survive it.
         wind::WriteSessionKeep();
         if (!LaunchWind()) { wind::ClearSessionKeep(); wv->PostWebMessageAsJson(L"{\"type\":\"restartFailed\"}"); }
     }
 }
+// A Store app's command (in %LOCALAPPDATA%\Microsoft\WindowsApps) is an app execution alias: an empty
+// file whose reparse data names the real exe, for example openai-skydive-taskbar.exe -> ...\Skydive.exe.
+// Rules match the running process, so a picked alias must become its target's name. Empty if not an alias.
+static std::wstring AliasTarget(const wchar_t* path) {
+    HANDLE f = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};
+    std::vector<BYTE> buf(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    DWORD got = 0;
+    const BOOL ok = DeviceIoControl(f, FSCTL_GET_REPARSE_POINT, nullptr, 0, buf.data(), DWORD(buf.size()), &got, nullptr);
+    CloseHandle(f);
+    constexpr DWORD kAppExecLink = 0x8000001B;   // IO_REPARSE_TAG_APPEXECLINK
+    if (!ok || got < 12 || *reinterpret_cast<const DWORD*>(buf.data()) != kAppExecLink) return {};
+    // Tag, length, reserved (8 bytes), a version (4), then NUL-ended strings: package, app id, target exe.
+    const wchar_t* w = reinterpret_cast<const wchar_t*>(buf.data() + 12);
+    const wchar_t* end = reinterpret_cast<const wchar_t*>(buf.data() + got);
+    for (int i = 0; i < 2 && w < end; ++i) w += wcsnlen(w, size_t(end - w)) + 1;
+    if (w >= end) return {};
+    const std::wstring target(w, wcsnlen(w, size_t(end - w)));
+    return target.empty() ? std::wstring() : std::wstring(PathFindFileNameW(target.c_str()));
+}
 static void OnPickExe(ICoreWebView2* wv) {
-    // "+" on the key-release app list: browse for a program and hand back just its FILE NAME.
-    // The core matches on the bare exe name (IsExeInList), never a full path, so returning the
+    // Browse in "Add a program": browse for a program and hand back just its FILE NAME.
+    // The core matches on the bare exe name (SameExe), never a full path, so returning the
     // path would silently never match. Replies with an empty name on cancel so the UI can
     // simply ignore it rather than having to distinguish cancel from failure.
     wchar_t file[MAX_PATH] = L"";
@@ -437,11 +405,54 @@ static void OnPickExe(ICoreWebView2* wv) {
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     std::string name;
     if (GetOpenFileNameW(&ofn)) {
-        const wchar_t* base = PathFindFileNameW(file);
+        const std::wstring alias = AliasTarget(file);
+        const wchar_t* base = alias.empty() ? PathFindFileNameW(file) : alias.c_str();
         if (base) name = Narrow(base);
     }
     wv->PostWebMessageAsJson(
         Widen("{\"type\":\"exePicked\",\"name\":\"" + JsonEscape(name) + "\"}").c_str());
+}
+// The exe names of the programs with a window open, for "Add a program". The way in for Store apps: their
+// folder is locked, so the file picker cannot reach them. Shell hosts stand for no single program.
+static BOOL CALLBACK CollectProgram(HWND h, LPARAM out) {
+    BOOL cloaked = FALSE;
+    DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    if (!IsWindowVisible(h) || cloaked || GetWindowTextLengthW(h) == 0) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return TRUE;
+    wchar_t path[1024]; DWORD n = ARRAYSIZE(path);
+    const bool ok = QueryFullProcessImageNameW(p, 0, path, &n) != FALSE;
+    CloseHandle(p);
+    if (!ok) return TRUE;
+    const std::wstring name = PathFindFileNameW(path);
+    for (const wchar_t* skip : { L"Wind.exe", L"WindConfig.exe", L"WindTray.exe", L"explorer.exe", L"ApplicationFrameHost.exe",
+                                 L"TextInputHost.exe", L"ShellExperienceHost.exe", L"StartMenuExperienceHost.exe", L"SearchHost.exe" })
+        if (_wcsicmp(name.c_str(), skip) == 0) return TRUE;
+    auto& names = *reinterpret_cast<std::vector<std::wstring>*>(out);
+    for (const auto& have : names) if (_wcsicmp(have.c_str(), name.c_str()) == 0) return TRUE;
+    names.push_back(name);
+    return TRUE;
+}
+static void OnListPrograms(ICoreWebView2* wv) {
+    std::vector<std::wstring> names;
+    EnumWindows(CollectProgram, reinterpret_cast<LPARAM>(&names));
+    // Known programs that are easy to miss: they only show a window while in use. ChatGPT's Skydive
+    // (Ctrl+Shift+Space) watches the screen, so a Render rule for it is common. Offered whenever ChatGPT
+    // is installed (its alias exists), open or not.
+    wchar_t apps[MAX_PATH];
+    if (ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\openai-skydive-taskbar.exe", apps, MAX_PATH) &&
+        GetFileAttributesW(apps) != INVALID_FILE_ATTRIBUTES) {
+        const std::wstring sky = AliasTarget(apps).empty() ? L"Skydive.exe" : AliasTarget(apps);
+        bool have = false;
+        for (const auto& n : names) have = have || _wcsicmp(n.c_str(), sky.c_str()) == 0;
+        if (!have) names.push_back(sky);
+    }
+    std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+    std::string list;
+    for (const auto& n : names) list += (list.empty() ? "\"" : ",\"") + JsonEscape(Narrow(n)) + "\"";
+    wv->PostWebMessageAsJson(Widen("{\"type\":\"programs\",\"names\":[" + list + "]}").c_str());
 }
 static void OnOpenIni() {
     // Open the ini with the registered .ini handler (usually Notepad), matching the bridge's
@@ -459,62 +470,6 @@ static void OnExportDiagnostics() {
         if (th) CloseHandle(th); else g_exporting = false;
     }
 }
-static void OnCreateProfile(ICoreWebView2* wv, const std::string& j) {
-    // Factory defaults by design (spec): absent keys fall back to built-in defaults. `model` is
-    // seeded EXPLICITLY so a fresh profile file always names its engine (the
-    // core's own missing-key default is transform, the same as the UI schema's). Globals (onboarded=1, uiPalette, showAdvanced) carry over in MakeLiveText.
-    // fromCurrent ("Duplicate current"): the new profile is the live session as it stands, unsaved
-    // changes included, built here from the live text so `model` (and everything else) is exactly
-    // what is running: no restart, no write-back by the page, and the outgoing profile is NOT
-    // mirrored into (its unsaved changes moved to the new one).
-    const bool fromCurrent = JsonField(j, "fromCurrent") == "1";
-    const std::string name = JsonField(j, "name");
-    std::string err = ValidateNewName(name);
-    if (err.empty()) {
-        // Pre-migration guard: creating a profile before the core ever seeded would create the
-        // profiles dir (the seed latch) and then wipe the user's settings with no Default.ini
-        // capture, permanently. Seed Default from the CURRENT settings first; no-op once seeded.
-        // A failed seed rolls the dir back; creating it here would set the latch with no Default.ini.
-        if (!wind::EnsureProfilesSeeded(IniPath()))
-            err = "Could not set up profiles (the config file may be locked); try again in a moment";
-        std::string seed = "; Wind profile. Keys absent here fall back to Wind's built-in defaults.\n"
-                           "model=transform\n"
-                           "colorWarmScale=2\n";   // the current Warmth scale (MigrateWarmScale)
-        if (err.empty() && fromCurrent) {
-            std::string live;
-            if (!ReadIni(live)) err = "Could not read the config file";
-            else seed = wind::MakeProfileText(live);
-        }
-        if (err.empty()) {
-            if (!wind::WriteTextFileAtomic(ProfilePath(name), seed)) err = "Could not create the profile file";
-            else err = DoSwitchProfile(name, !fromCurrent);
-        }
-    }
-    PostProfiles(wv, err.empty(), err);
-}
-static void OnDeleteProfile(ICoreWebView2* wv, const std::string& j) {
-    const std::string name = JsonField(j, "name");
-    std::string err;
-    if (!SafeName(name)) err = "Invalid profile name";
-    // The seeded home profile is permanently protected (the UI disables its Delete too).
-    if (err.empty() && wind::SameProfileName(name, "Default"))
-        err = "The Default profile cannot be deleted";
-    auto names = ProfileNamesUtf8();
-    std::string liveNow;
-    if (err.empty() && !ReadIni(liveNow)) err = "Could not read the config file";   // never decide from a failed read
-    if (err.empty() && names.size() <= 1) err = "The last profile cannot be deleted";
-    else if (err.empty()) {
-        auto vals = wind::ReadIniValues(liveNow);
-        if (wind::SameProfileName(vals["profile"], name)) {
-            // Deleting the active profile: land on the first remaining one (spec).
-            for (const auto& n : names)
-                if (!wind::SameProfileName(n, name)) { err = DoSwitchProfile(n); break; }
-        }
-        if (err.empty() && !DeleteFileW(ProfilePath(name).c_str()))
-            err = "Could not delete the profile file";
-    }
-    PostProfiles(wv, err.empty(), err);
-}
 static void HandleWebMessage(ICoreWebView2* wv, const std::wstring& jsonW) {
     std::string j = Narrow(jsonW);
     std::string type = JsonField(j, "type");
@@ -523,29 +478,38 @@ static void HandleWebMessage(ICoreWebView2* wv, const std::wstring& jsonW) {
     } else if (type == "getConfig") {
         PostWindowState(g_hwnd);
         PostConfig(wv);
-    } else if (type == "setConfig" || type == "setConfigPersist") {
-        OnSetConfig(wv, j, type);
-    } else if (type == "saveSession") {
-        OnSaveSession(wv);
-    } else if (type == "discardSession") {
-        OnDiscardSession(wv);
-    } else if (type == "dirty") {
-        g_dirty = JsonField(j, "value") == "1";
+    } else if (type == "setConfig") {
+        OnSetConfig(wv, j);
     } else if (type == "window") {
         OnWindowAction(wv, j);
+    } else if (type == "openRelease") {
+        // A real update: the release page, where the installer is. The link is built here from the
+        // version number; the page cannot hand over a link of its own.
+        const std::string url = wind::ReleasePageUrl(JsonField(j, "version"));
+        if (!url.empty()) ShellExecuteW(nullptr, L"open", Widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (type == "checkUpdate") {
+        if (HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, nullptr, 0, nullptr)) CloseHandle(t);
+    } else if (type == "downloadUpdate") {
+        if (!g_dlBusy.exchange(true)) {
+            g_dlCancel = false;
+            if (HANDLE t = CreateThread(nullptr, 0, DownloadUpdateThread, nullptr, 0, nullptr)) CloseHandle(t);
+            else { g_dlBusy = false; PostToPage("{\"type\":\"updateFailed\",\"reason\":\"disk\"}"); }
+        }
+    } else if (type == "cancelDownload") {
+        g_dlCancel = true;
+    } else if (type == "installUpdate") {
+        if (!g_installBusy.exchange(true)) {
+            if (HANDLE t = CreateThread(nullptr, 0, InstallUpdateThread, nullptr, 0, nullptr)) CloseHandle(t);
+            else { g_installBusy = false; PostToPage("{\"type\":\"updateInstall\",\"result\":\"failed\"}"); }
+        }
     } else if (type == "pickExe") {
         OnPickExe(wv);
+    } else if (type == "listPrograms") {
+        OnListPrograms(wv);
     } else if (type == "openIni") {
         OnOpenIni();
     } else if (type == "exportDiagnostics") {
         OnExportDiagnostics();
-    } else if (type == "switchProfile") {
-        const std::string err = DoSwitchProfile(JsonField(j, "name"));
-        PostProfiles(wv, err.empty(), err);
-    } else if (type == "createProfile") {
-        OnCreateProfile(wv, j);
-    } else if (type == "deleteProfile") {
-        OnDeleteProfile(wv, j);
     } else if (type == "openRepo") {
         // About's "Star on GitHub". In the user's default browser, where they are signed in and can
         // star; a link followed inside the WebView would open a bare popup instead. The URL is fixed
@@ -635,10 +599,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             CreateWebView(h);
             break;
         case wind::WvRecovery::GiveUp:
-            // The page is gone for good: the unsaved-changes guard would post its question to a dead
-            // page and the window could never close (review 2026-09-30). One message, not one per
-            // queued failure event.
-            g_forceClose = true; g_dirty = false;
+            // The page is gone for good. One message, not one per queued failure event.
             if (gaveUp) break;
             gaveUp = true;
             wind::Log(wind::LogLevel::Error, "config", "recovery: WebView2 keeps failing (kind=%d); giving up", kind);
@@ -664,6 +625,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_SETFOCUS && g_controller) {
         FocusPage(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        return 0;
+    }
+    if (m == WM_APP_UPDATE_DONE) {
+        std::unique_ptr<std::string> msg(reinterpret_cast<std::string*>(l));
+        if (g_webview && msg) g_webview->PostWebMessageAsJson(Widen(*msg).c_str());
+        return 0;
+    }
+    if (m == WM_APP_SHOW_UPDATE) {
+        if (g_webview) g_webview->PostWebMessageAsJson(L"{\"type\":\"showUpdate\"}");
         return 0;
     }
     if (m == WM_APP_DIAG_DONE) {
@@ -703,38 +673,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     if (m == WM_TIMER && w == kWindWatchTimerId) {
-        // External-switch watch: the tray (Wind.exe) can rewrite profile= under us; a stale UI
-        // would show the wrong titlebar name AND mirror its next Apply into the WRONG profile
-        // file. Push the refreshed list (push=true so it is never mistaken for a request reply).
-        if (g_webview) {
-            static std::string lastActive, seeded;
-            // A failed read skips the tick: an empty ini would read as "profile changed to nothing".
-            std::string t;
-            if (ReadIni(t)) {
-                auto vals = wind::ReadIniValues(t);
-                const std::string active = vals.count("profile") ? vals["profile"] : "";
-                if (seeded.empty()) { lastActive = active; seeded = "1"; }
-                else if (active != lastActive) {
-                    lastActive = active;
-                    PostProfiles(g_webview.Get(), true, "", true);
-                }
-            }
-        }
         static bool armed = false;
         static int  misses = 0;
         if (wind::ShouldCloseOnWindGone(WindRunning(), armed, misses)) {
-            // Wind is gone, so this window must go too - never hold it open on the unsaved-changes
-            // guard (there would be nothing left to apply the settings to).
-            g_forceClose = true;
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
-        return 0;
-    }
-    if (m == WM_CLOSE && g_dirty && !g_forceClose && g_webview) {
-        // Unsaved staged settings: hand the decision to the UI (Cancel / Discard) rather than
-        // silently dropping them. Covers Alt+F4 and the system menu as well as our own title-bar
-        // button, which is why the guard lives here and not only in the web layer.
-        g_webview->PostWebMessageAsJson(L"{\"type\":\"confirmClose\"}");
         return 0;
     }
     if (m == WM_DESTROY) { KillTimer(h, kWindWatchTimerId); PostQuitMessage(0); return 0; }
@@ -856,7 +799,7 @@ static void CreateWebView(HWND hwnd) {
                             if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) { HandleWebMessage(wv, json); CoTaskMemFree(json); }
                             return S_OK;
                         }).Get(), &tok);
-                    // First-paint config: window.__windInit = {values, saved, profiles}, so the
+                    // First-paint config: window.__windInit = {values, runningModel}, so the
                     // page renders without a getConfig round trip (bridge.js consumes it once).
                     // On an unreadable ini nothing is injected: the page asks the host (getConfig), which
                     // retries, instead of rendering an empty snapshot as all-defaults.
@@ -889,6 +832,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int) {
             // Activation moves focus into the page, but an already-active window gets no WM_ACTIVATE:
             // ask it directly as well (#514).
             PostMessageW(existing, WM_APP_FOCUS_PAGE, (WPARAM)COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, 0);
+            if (lpCmdLine && wcsstr(lpCmdLine, L"--update")) PostMessageW(existing, WM_APP_SHOW_UPDATE, 0, 0);
         }
         CloseHandle(mtx);
         return 0;
@@ -900,6 +844,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int) {
     wind::SweepStaleIniTmp(IniPath());   // temp files a killed Settings (installer taskkill) left behind
 
     bool onboard = lpCmdLine && wcsstr(lpCmdLine, L"--onboard") != nullptr;
+    // --update-failed <version> comes from WindTray after a restart to update that did not install;
+    // --update from its startup check. Test the longer one first: "--update" is its prefix.
+    if (const wchar_t* f = lpCmdLine ? wcsstr(lpCmdLine, L"--update-failed") : nullptr) {
+        std::string v = Narrow(f + wcslen(L"--update-failed"));
+        v.erase(0, v.find_first_not_of(' '));
+        v = v.substr(0, v.find(' '));
+        int parts[3];
+        // Rebuilt from the numbers, so nothing else from the command line reaches the page.
+        g_openUpdate = "failed:" + (wind::ParseVersion(v, parts) ? std::to_string(parts[0]) + "." + std::to_string(parts[1]) + "." + std::to_string(parts[2]) : std::string());
+    } else if (lpCmdLine && wcsstr(lpCmdLine, L"--update")) g_openUpdate = "check";
     // Settings should never run without the magnifier, and never show the config page against a
     // not-yet-set-up config. So, when launched as Settings (no --onboard):
     //   - NOT set up yet  -> launch Wind.exe and exit. Wind sees onboarded==0 and runs the guided

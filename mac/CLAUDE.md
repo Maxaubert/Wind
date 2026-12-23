@@ -10,23 +10,30 @@ How the macOS zoom behaves and why: `docs/architecture.md`. Keep it in step with
   and relaunches. Signs with the Developer ID Application identity in the
   login keychain (team WV7BY8CUM8 first; `WIND_SIGN_IDENTITY` overrides) so the Accessibility grant survives rebuilds.
   Without one it signs ad hoc. The old `windmac-dev` keychain is retired (its password was lost, 2026-11-22).
-- `scripts/release.sh`: the public release zip (`dist/Wind-mac-<version>.zip`, ad hoc signed, licence inside, refuses a
-  build with the test channel). `.github/workflows/mac.yml` runs the checks on PRs and publishes `mac-v<VERSION>` on main
-  (never the repo's latest release). Bump `VERSION` in the PR, like the Windows version.
+- `scripts/release.sh`: the public release zip (`dist/Wind-mac-<version>.zip`, licence inside, refuses a build with the
+  test channel): Developer ID signed and notarized when CI has the signing secrets, else ad hoc (`dist/signing.txt`).
+  `.github/workflows/mac.yml` runs the checks on PRs and publishes `mac-v<VERSION>` on main (never the repo's latest
+  release; the notes' signing marker decides whether Wind installs it itself). Design: `docs/architecture.md`, In-app update and signing.
+  Bump `VERSION` in the PR and add its section to `CHANGELOG.md` (the PR check needs both).
 - `scripts/build.sh test`: `build/test/Wind.app` with the e2e command channel compiled in.
 - App icon: `assets/Wind.icon` (Icon Composer) compiled by `scripts/make_icon.sh` (needs Xcode) into the
   committed `assets/icon/` (Assets.car: no grey plate on macOS 26+; Wind.icns for older macOS).
 - Settings UI (`ui/`, Svelte; files shared with the Windows settings app are in `../ui-shared/src`, imported as
   `$shared/...`, and a change there must pass the Windows `ui/` suite too): `npm ci && npm run build`, `npx playwright test` (mock bridge, WebKit +
   Chromium), `npm run test:rules` (keybind rules and config defaults). Design: `docs/architecture.md`, Settings window.
+- `python3 scripts/e2e_update.py`: the in-app update end to end in a temporary install folder (never /Applications):
+  refusals (ad hoc, tampered, wrong team, version, digest), rollback and "did not install", Download and Restart to update.
+  Run it after touching `Updater.swift`.
 - `python3 scripts/e2e_settings.py`: the settings window in the test build (page writes, keybinds, setup).
 - `python3 scripts/e2e_settings_mouse.py`: the settings window ON SCREEN with real clicks and keys (select list, slider arrows),
   and no real cursor over it zoomed on render (Wind's own cursor sets, `ClearCursor.hookOwnSets`).
 - `python3 scripts/e2e_menubar.py`: the menu bar panel ON SCREEN with real input (vmouse, sudo): placement under the icon, hover, slider and toggle writes, Esc, outside click, icon clicks, the right-click menu.
 - `python3 scripts/e2e.py`: e2e checks; builds and runs the test app in place of the installed one, restores it after.
 - `python3 scripts/e2e_mouse.py`: real-HID pointer e2e via `tools/vmouse` (Karabiner, sudo).
+- `python3 scripts/e2e_anchor.py`: Anchor to centre with real HID (vmouse, sudo): fixed view, zoom-out, Inspect, shared keys.
 - `python3 scripts/e2e_caret.py`: real typing in TextEdit, Terminal, Safari, Chrome, Claude Code
   (unlocked screen; types only into its own WINDTEST window, never presses Enter).
+- `python3 scripts/e2e_secure.py`: binds under Secure Input (password fields): a held key ends, mouse buttons still zoom (vmouse, sudo).
 - `python3 scripts/e2e_syszoom.py`: macOS Zoom clash and Wind's fix (opens System Settings, leaves
   every macOS Zoom shortcut off).
 - Run all three after touching `Magnifier.swift`, `SkyLight.swift` or `CaretTracker.swift`.
@@ -85,6 +92,10 @@ How the macOS zoom behaves and why: `docs/architecture.md`. Keep it in step with
 - The command channel lets any same-user process drive Wind's Accessibility grant: it is compiled
   only into test builds (`#if WIND_TEST_CHANNEL`). Never compile it into the installed app.
 - The crash guard runs as `Contents/MacOS/WindGuard` (a copy of the binary) so `pkill -x Wind`
-  does not kill it.
+  does not kill it. Sign it before the bundle with the same identity: the updater refuses a download whose WindGuard is not the team's.
+- The updater installs only a download signed by the running app's own team (read from its code) with the offered
+  version; never add a fallback team or skip a check, and keep its feed and test hooks inside `#if WIND_TEST_CHANNEL`.
+- The update panel speaks Windows' protocol (`ui-shared/src/update/`, docs/architecture/09 Updates): no Mac-only
+  update messages. The Mac swaps the bundle before `updateReady`; `installUpdate` only quits and relaunches.
 - Accessibility calls never go on the main thread (`CaretTracker`'s `wind.ax` thread): each one waits for the app and stops the view.
 - Tests zoom the real screen; the owner allowed that for this machine.

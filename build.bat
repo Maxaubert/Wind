@@ -41,6 +41,10 @@ rem included by bare file name ("config.h", never a path), so every compile gets
 rem its include path. A new folder goes in WIND_INC, and in CORE_SRC when it holds Wind.exe sources.
 rem wind.rc, resource.h and version.h stay in src\ itself: the version readers expect them there.
 set "WIND_INC=/I src /I src\core /I src\engine /I src\render /I src\transform /I src\color /I src\input /I src\cursor /I src\track /I src\zoom /I src\config /I src\tray /I src\platform /I src\tray_app /I src\config_ui"
+rem WIND_DEV=1 builds a dev WindConfig/WindTray: update.feed.json next to the ini stands in for GitHub
+rem and alpha releases may be installed (issue #655). Never set for a release.
+set "WIND_DEV_DEF="
+if "%WIND_DEV%"=="1" set "WIND_DEV_DEF=/DWIND_DEV"
 set "CORE_SRC=src\core\*.cpp src\render\*.cpp src\transform\*.cpp src\color\*.cpp src\input\*.cpp src\cursor\*.cpp src\track\*.cpp src\zoom\*.cpp src\config\*.cpp src\tray\*.cpp"
 
 if /i "%1"=="test" goto :test
@@ -102,13 +106,13 @@ if not exist "%OBJ%\tray" mkdir "%OBJ%\tray"
 rc /nologo /fo "%OBJ%\tray\wind_tray.res" "%ROOT%src\tray_app\wind_tray.rc"
 if errorlevel 1 (echo [build] rc.exe failed for WindTray & exit /b 1)
 rem Own object dir (build\obj\tray) so the shared sources never overwrite Wind.exe's .obj files.
-cl /nologo /std:c++17 /EHsc /O2 /W4 /Zi /DUNICODE /D_UNICODE %WIND_INC% ^
+cl /nologo /std:c++17 /EHsc /O2 /W4 /Zi /DUNICODE /D_UNICODE %WIND_DEV_DEF% %WIND_INC% ^
    /Fo"%OBJ%\tray\\" /Fd"%OBJ%\tray\\" ^
-   src\tray_app\*.cpp src\tray\tray_items.cpp src\config\profiles.cpp src\config\config.cpp src\core\logging.cpp src\config\ini_edit.cpp ^
+   src\tray_app\*.cpp src\tray\tray_items.cpp src\config\ini_keys.cpp src\config\config.cpp src\core\logging.cpp src\config\ini_edit.cpp src\platform\update_check.cpp src\platform\update_install.cpp ^
    "%OBJ%\tray\wind_tray.res" ^
    /Fe:"%BUILD%\WindTray.exe" ^
    /link user32.lib shell32.lib gdi32.lib Dwmapi.lib Dbghelp.lib shlwapi.lib ole32.lib version.lib ^
-   advapi32.lib ntdll.lib ^
+   advapi32.lib ntdll.lib winhttp.lib bcrypt.lib ^
    /MANIFEST:EMBED /MANIFESTUAC:NO /MANIFESTINPUT:Wind.manifest /SUBSYSTEM:WINDOWS ^
    /DEBUG /OPT:REF /OPT:ICF
 exit /b %errorlevel%
@@ -130,13 +134,13 @@ if not exist "%OBJ%\config" mkdir "%OBJ%\config"
 rem Same app-icon resource as Wind.exe (rc.exe ships with the Windows SDK, on PATH via vcvars).
 rc /nologo /fo "%OBJ%\config\wind.res" "%ROOT%src\wind.rc"
 if errorlevel 1 (echo [build] rc.exe failed & exit /b 1)
-cl /nologo /std:c++17 /EHsc /O2 /W4 /DUNICODE /D_UNICODE ^
+cl /nologo /std:c++17 /EHsc /O2 /W4 /DUNICODE /D_UNICODE %WIND_DEV_DEF% ^
    /I third_party\webview2\include %WIND_INC% ^
    /Fo"%OBJ%\config\\" /Fd"%OBJ%\config\\" ^
-   src\config_ui\main.cpp src\config\ini_edit.cpp src\config\profiles.cpp src\config\config.cpp src\core\logging.cpp "%OBJ%\config\wind.res" ^
+   src\config_ui\main.cpp src\config\ini_edit.cpp src\config\ini_keys.cpp src\config\config.cpp src\core\logging.cpp src\platform\update_check.cpp src\platform\update_install.cpp "%OBJ%\config\wind.res" ^
    /Fe:"%BUILD%\WindConfig.exe" ^
    /link third_party\webview2\x64\WebView2LoaderStatic.lib ^
-   user32.lib shell32.lib shlwapi.lib ole32.lib version.lib advapi32.lib ntdll.lib Dwmapi.lib /SUBSYSTEM:WINDOWS
+   user32.lib shell32.lib shlwapi.lib ole32.lib version.lib advapi32.lib ntdll.lib Dwmapi.lib winhttp.lib bcrypt.lib /SUBSYSTEM:WINDOWS
 if errorlevel 1 exit /b 1
 rem WindConfig.exe loads its page from <exe dir>\ui\dist, so mirror the UI into build\ui\dist, the
 rem install layout. ui\dist stays the copy the installer and tools\uiaccess_setup.ps1 ship.
@@ -154,7 +158,7 @@ if not exist "%OBJ%\test" mkdir "%OBJ%\test"
 cl /nologo /std:c++17 /EHsc /W4 /wd5285 /DWIND_TESTS /I third_party %WIND_INC% ^
    /Fo"%OBJ%\test\\" /Fd"%OBJ%\test\\" ^
    tests\*.cpp ^
-   src\transform\transform.cpp src\zoom\zoom_controller.cpp src\config\config.cpp src\config\profiles.cpp src\cursor\cursor_mapper.cpp src\cursor\lock_detector.cpp src\cursor\cursor_lock.cpp src\cursor\crosshair.cpp src\config\ini_edit.cpp src\core\logging.cpp src\tray\tray_items.cpp src\core\hitch_record.cpp src\render\render_params.cpp src\tray_app\tray_pin_logic.cpp ^
+   src\transform\transform.cpp src\zoom\zoom_controller.cpp src\config\config.cpp src\config\ini_keys.cpp src\config\actions.cpp src\cursor\cursor_mapper.cpp src\cursor\lock_detector.cpp src\cursor\cursor_lock.cpp src\cursor\crosshair.cpp src\config\ini_edit.cpp src\core\logging.cpp src\tray\tray_items.cpp src\core\hitch_record.cpp src\render\render_params.cpp src\tray_app\tray_pin_logic.cpp src\platform\update_check.cpp ^
    /Fe:"%BUILD%\wind_tests.exe"
 if errorlevel 1 exit /b 1
 rem Runs from the repo root (the current directory): the tests find tests\fixtures from there.
@@ -167,7 +171,7 @@ for %%D in (core tray config) do if not exist "%OBJ%\check\%%D" mkdir "%OBJ%\che
 cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c %WIND_INC% /Fo"%OBJ%\check\core\\" %CORE_SRC%
 if errorlevel 1 exit /b 1
 rem WindTray.exe sources (issue #291); own object dir, its main.cpp would overwrite Wind's main.obj.
-cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c %WIND_INC% /Fo"%OBJ%\check\tray\\" src\tray_app\*.cpp
+cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c %WIND_INC% /Fo"%OBJ%\check\tray\\" src\tray_app\*.cpp src\platform\update_check.cpp src\platform\update_install.cpp
 if errorlevel 1 exit /b 1
 rem WindConfig.exe's host (same flags as :config); own object dir for the same reason.
 cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /c /I third_party\webview2\include %WIND_INC% ^

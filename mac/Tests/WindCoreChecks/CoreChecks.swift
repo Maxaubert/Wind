@@ -224,8 +224,106 @@ struct BindTests {
         expect(r.stopAll() == [.zoomIn])
         expect(!r.isHeld(.zoomIn))
         expect(r.triggerDown(.key(0x18), mods: [], isRepeat: true) == (true, nil))   // repeat still swallowed
-        expect(r.triggerUp(.key(0x18)) == (true, nil))                               // up swallowed, no edge
+        // The up passes (#631): a press may have reached the app while the tap was off, and a lone key up is harmless.
+        expect(r.triggerUp(.key(0x18)) == (false, nil))
         expect(r.triggerUp(.key(0x18)).0 == false)
+    }
+
+    /// Windows #631 on the Mac: an up whose down reached macOS passes, so nothing stays held in the app.
+    func upPassesWhenSystemSawDown() {
+        var r = InputRouter()
+        r.setBinds([.zoomIn: [parseBind("f13")!], .zoomOut: [parseBind("mouse3")!]])
+        // A swallowed button down never sets macOS's state: its up is swallowed.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.triggerUp(.mouse(3), systemHeld: false) == (true, .up(.zoomOut)))
+        // macOS holds the button at the up (it saw a down Wind did not swallow): the up passes, the action still ends.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.triggerUp(.mouse(3), systemHeld: true) == (false, .up(.zoomOut)))
+        expect(!r.isHeld(.zoomOut))
+        // macOS already holds it at the down (it missed an up): the press zooms but passes, and so does its up.
+        expect(r.triggerDown(.mouse(3), mods: [], systemHeld: true) == (false, .down(.zoomOut)))
+        expect(r.isHeld(.zoomOut))
+        expect(r.triggerUp(.mouse(3)) == (false, .up(.zoomOut)))
+        expect(r.triggerDown(.mouse(3), mods: []) == (true, .down(.zoomOut)))         // the next press is swallowed again
+        expect(r.triggerUp(.mouse(3)) == (true, .up(.zoomOut)))
+
+        // Tap timeout with the button held: its up stays swallowed (no lone back-button up)...
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.stopAll() == [.zoomOut])
+        expect(r.triggerUp(.mouse(3), systemHeld: false) == (true, nil))
+        // ...unless macOS saw a new press while the tap was off.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        _ = r.stopAll()
+        expect(r.triggerUp(.mouse(3), systemHeld: true) == (false, nil))
+        // A fresh press after the up was lost while the tap was off: the orphan is stale, the press works.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        _ = r.stopAll()
+        expect(r.triggerDown(.mouse(3), mods: []) == (true, .down(.zoomOut)))
+        expect(r.triggerUp(.mouse(3)) == (true, .up(.zoomOut)))
+        _ = r.triggerDown(.key(0x69), mods: [])
+        _ = r.stopAll()
+        expect(r.triggerDown(.key(0x69), mods: [], isRepeat: true) == (true, nil))   // a repeat is the old press
+        expect(r.triggerDown(.key(0x69), mods: []) == (true, .down(.zoomIn)))        // a fresh press is new
+        expect(r.triggerUp(.key(0x69)) == (true, .up(.zoomIn)))
+        // A key that went to the app unbound and repeats as F13 is pressed: nothing is swallowed.
+        expect(r.triggerDown(.key(0x00), mods: []) == (false, nil))
+        expect(r.triggerUp(.key(0x00)) == (false, nil))
+    }
+
+    /// Settings records a keybind (binds suspended): downs pass unrouted, ups still balance.
+    func suspendedBindsKeepUpsBalanced() {
+        var r = InputRouter()
+        r.setBinds([.zoomIn: [parseBind("f13")!], .zoomOut: [parseBind("mouse3")!]])
+        // Held before recording starts: repeats and the up stay swallowed, and the up ends the action.
+        _ = r.triggerDown(.key(0x69), mods: [])
+        expect(r.passDown(.key(0x69), isRepeat: true) == (true, nil))
+        expect(r.triggerUp(.key(0x69)) == (true, .up(.zoomIn)))
+        // Pressed while recording: the page saw the down, so the up after recording ends passes.
+        expect(r.passDown(.key(0x69)) == (false, nil))
+        expect(r.triggerUp(.key(0x69)) == (false, nil))
+        // Its up was lost (released and pressed again unseen): the fresh down drops the record and ends the action.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.passDown(.mouse(3)) == (false, .up(.zoomOut)))
+        expect(!r.isHeld(.zoomOut))
+        expect(r.triggerUp(.mouse(3), systemHeld: true) == (false, nil))
+        // An orphan from a tap timeout is dropped by a fresh unrouted down too.
+        _ = r.triggerDown(.mouse(3), mods: [])
+        _ = r.stopAll()
+        expect(r.passDown(.mouse(3)) == (false, nil))
+        expect(r.triggerUp(.mouse(3)) == (false, nil))
+        expect(r.orphaned.isEmpty && r.swallowed.isEmpty && r.passUp.isEmpty)
+    }
+
+    /// Binds changed while a trigger is down: the up follows what happened to the down.
+    func bindsChangedWhileHeld() {
+        var r = InputRouter()
+        r.setBinds([.zoomIn: [parseBind("f13")!]])
+        _ = r.triggerDown(.key(0x69), mods: [])                          // swallowed under the old binds
+        r.setBinds([.zoomIn: [parseBind("f14")!]])
+        expect(r.triggerUp(.key(0x69)) == (true, .up(.zoomIn)))          // the app never saw the down
+        expect(r.triggerDown(.key(0x71), mods: []) == (false, nil))       // F15 before it is bound: the app sees it
+        r.setBinds([.zoomIn: [parseBind("f14")!], .zoomOut: [parseBind("f15")!]])
+        expect(r.triggerDown(.key(0x71), mods: [], isRepeat: true) == (false, nil))
+        expect(r.triggerUp(.key(0x71)) == (false, nil))                  // so it sees the up
+    }
+
+    func secureInputReleasesKeysOnly() {
+        var r = InputRouter()
+        r.setBinds([.zoomIn: [parseBind("f13")!], .zoomOut: [parseBind("mouse3")!], .panLeft: [parseBind("f16")!]])
+        expect(!r.holdsKeys)
+        _ = r.triggerDown(.key(0x69), mods: [])                          // F13
+        _ = r.triggerDown(.mouse(3), mods: [])
+        expect(r.holdsKeys)
+        expect(r.releaseKeys() == [.zoomIn])
+        expect(!r.isHeld(.zoomIn) && r.isHeld(.zoomOut))                 // the button still holds
+        expect(!r.holdsKeys)
+        expect(r.triggerDown(.key(0x69), mods: []) == (true, .down(.zoomIn)))   // next press works
+        _ = r.stopAll()                                                  // tap timeout: orphans
+        expect(r.holdsKeys)
+        _ = r.releaseKeys()
+        expect(!r.holdsKeys)
+        expect(r.triggerDown(.key(0x69), mods: []) == (true, .down(.zoomIn)))   // not swallowed dead
+        expect(r.triggerUp(.mouse(3)) == (true, nil))                    // the button's orphan stays
     }
 
     /// The shared rule cases (Tests/fixtures/mac_keybind_cases.txt), also run by the settings page's
@@ -234,10 +332,20 @@ struct BindTests {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("fixtures/mac_keybind_cases.txt")
         let text = try String(contentsOf: url, encoding: .utf8)
-        var n = 0
+        var n = 0, pairs = 0
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
+            if line.hasPrefix("pair ") {
+                let f = line.split(separator: " ").map(String.init)
+                guard f.count == 6, let a = Action(rawValue: f[1]), let b = Action(rawValue: f[3]),
+                      let ba = parseBind(f[2]), let bb = parseBind(f[4]) else { print("  bad pair line: \(line)"); expect(false); continue }
+                let got = bindPairVerdict(a, ba, b, bb).rawValue
+                if got != f[5] { print("  \(line): got \(got)") }
+                expect(got == f[5])
+                pairs += 1
+                continue
+            }
             guard let sp = line.lastIndex(of: " ") else { expect(false); continue }
             let bind = line[..<sp].trimmingCharacters(in: .whitespaces)
             let want = String(line[line.index(after: sp)...])
@@ -247,6 +355,7 @@ struct BindTests {
             n += 1
         }
         expect(n > 100)
+        expect(pairs >= 15)
     }
 
     func plusKeyBinds() {
@@ -303,6 +412,14 @@ struct ConfigTests {
         expect(Config().binds().problems.isEmpty)
         expect(Config().wheelMods == [.ctrl])
         expect(Config().wheelModsAll == [[.ctrl]])
+    }
+
+    /// A hand-edited clash is logged against the action the tap never reaches; routing is unchanged.
+    func clashingBindsAreReported() throws {
+        let c = try Config.load(from: Data(#"{"zoomIn": ["mouse4"], "inspect": ["mouse4"], "hideCursor": ["shift+mouse4"]}"#.utf8))
+        let (b, problems) = c.binds()
+        expect(problems == ["inspect: \"mouse4\" is also zoomIn's bind, so only zoomIn gets it"])
+        expect(b[.inspect] == [parseBind("mouse4")!] && b[.hideCursor] == [parseBind("shift+mouse4")!])
     }
 
     func secondWheelModsAlsoZoom() throws {
@@ -576,5 +693,73 @@ struct MenuPanelTests {
         expect(r.count == 256 && r.samples.first == 45 && r.samples.last == 300)
         r.clear()
         expect(r.samples.isEmpty)
+    }
+}
+
+/// Anchor to centre (Windows #512) and the toggles that share a combo (Windows #632).
+struct AnchorTests {
+    func fixedCentreIsTheScreenCentre() {
+        let s = Sz(1920, 1080)
+        for lv in [1.0, 1.5, 4, 30, 64] { expect(fixedViewCentre(level: lv, screen: s) == Pt(960, 540)) }
+        expect(fixedViewCentre(level: 3, screen: Sz(1736, 1133)) == Pt(868, 566.5))
+    }
+
+    func anchorAppliesOnlyZoomedAndNotInInspect() {
+        expect(anchorEffective(on: true, level: 4, inspect: false))
+        expect(!anchorEffective(on: true, level: 1, inspect: false))      // at 1x it waits for the next zoom
+        expect(!anchorEffective(on: true, level: 4, inspect: true))       // Inspect wins
+        expect(!anchorEffective(on: false, level: 4, inspect: false))
+    }
+
+    func viewEdgeIsNoLockEvidence() {
+        let s = Sz(1920, 1080), c = Pt(960, 540)   // 4x: the view shows 720..1200 x 405..675
+        expect(!nearViewEdge(Pt(960, 540), centre: c, level: 4, screen: s, margin: 2))
+        expect(nearViewEdge(Pt(720, 540), centre: c, level: 4, screen: s, margin: 2))
+        expect(nearViewEdge(Pt(1199, 540), centre: c, level: 4, screen: s, margin: 2))
+        expect(nearViewEdge(Pt(960, 406), centre: c, level: 4, screen: s, margin: 2))
+        expect(nearViewEdge(Pt(960, 674), centre: c, level: 4, screen: s, margin: 2))
+        expect(!nearViewEdge(Pt(1190, 660), centre: c, level: 4, screen: s, margin: 2))
+    }
+
+    func togglesShareACombo() throws {
+        let c = try Config.load(from: Data(#"{"inspect": ["ctrl+opt+i"], "hideCursor": ["ctrl+opt+i"], "anchor": ["CONTROL+OPTION+I"]}"#.utf8))
+        let (b, problems) = c.binds()
+        expect(problems.isEmpty)
+        expect(toggleRiders(of: .inspect, in: b) == [.hideCursor, .anchor])
+        // The router fires the first toggle in Action order: Inspect leads.
+        var r = InputRouter(); r.setBinds(b)
+        expect(r.triggerDown(.key(0x22), mods: [.ctrl, .opt]) == (true, .down(.inspect)))
+        // Hide and anchor alone on one key: Hide leads, the anchor rides.
+        let h = try Config.load(from: Data(#"{"hideCursor": ["f13"], "anchor": ["f13"], "inspect": ["ctrl+opt+i"]}"#.utf8)).binds().binds
+        expect(toggleRiders(of: .hideCursor, in: h) == [.anchor])
+        expect(toggleRiders(of: .inspect, in: h).isEmpty)
+        // Not toggles: a clash, never a rider.
+        let z = try Config.load(from: Data(#"{"zoomIn": ["f14"], "anchor": ["f14"]}"#.utf8))
+        expect(z.binds().problems == ["anchor: \"f14\" is also zoomIn's bind, so only zoomIn gets it"])
+        expect(toggleRiders(of: .zoomIn, in: z.binds().binds).isEmpty)
+        expect(Config().anchor.isEmpty)
+    }
+
+    /// Windows' extra-key switches: off drops the action's binds (not routed, not swallowed, no clash)
+    /// but keeps them in the config.
+    func switchesTurnBindsOff() throws {
+        let d = Config()
+        expect(d.panKeysOn && d.hideCursorOn && d.inspectOn && d.anchorOn)
+        expect(d.binds().binds[.panLeft] == [parseBind("ctrl+opt+left")!])
+        let c = try Config.load(from: Data(#"{"panKeysOn": false, "hideCursorOn": false, "inspectOn": false, "anchorOn": false, "hideCursor": ["f13"], "inspect": ["ctrl+opt+i"], "anchor": ["f14"], "zoomIn": ["f15"]}"#.utf8))
+        let b = c.binds().binds
+        for a in [Action.panLeft, .panRight, .panUp, .panDown, .hideCursor, .inspect, .anchor] {
+            expect(b[a] == nil); expect(!c.isOn(a))
+        }
+        expect(b[.zoomIn]?.count == 1 && b[.quit]?.count == 1)
+        expect(c.inspect == ["ctrl+opt+i"] && c.panLeft == ["ctrl+opt+left"])   // kept
+        var r = InputRouter(); r.setBinds(b)
+        expect(r.triggerDown(.key(0x22), mods: [.ctrl, .opt]) == (false, nil))   // the app gets Ctrl+Opt+I
+        expect(r.triggerDown(.key(0x7B), mods: [.ctrl, .opt]) == (false, nil))   // and Ctrl+Opt+Left
+        // A switched-off bind is no clash: zoom in on Inspect's key only warns while Inspect is on.
+        let on = try Config.load(from: Data(#"{"zoomIn": ["ctrl+opt+i"], "inspect": ["ctrl+opt+i"]}"#.utf8))
+        expect(on.binds().problems.count == 1)
+        let off = try Config.load(from: Data(#"{"zoomIn": ["ctrl+opt+i"], "inspect": ["ctrl+opt+i"], "inspectOn": false}"#.utf8))
+        expect(off.binds().problems.isEmpty)
     }
 }

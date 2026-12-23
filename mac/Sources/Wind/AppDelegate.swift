@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installSignalHandlers()
         HIDGain.restoreSaved()
         Watchdog.spawn()
+        Updater.cleanUpAfterUpdate()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = AppDelegate.statusIcon()
         statusItem.button?.imagePosition = .imageLeading
@@ -67,7 +68,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             permissionAskedAt = Date()
         }
         tryStart(prompt: !setup)
+        // A restart to update that did not install (the relaunch helper put this version back): Settings
+        // says so, with Try again (as Windows' WindTray with --update-failed).
+        let failedUpdate = Updater.takeFailedUpdate()
         if setup { showSettings(onboard: true) }
+        else if let v = failedUpdate {
+            #if WIND_TEST_CHANNEL
+            SettingsWindowController.testOffscreen = true   // scripts/e2e_update.py: never on the owner's screen
+            #endif
+            showSettings(onboard: false, openUpdate: "failed:" + v)
+        }
+        #if !WIND_TEST_CHANNEL
+        // Test builds never ask GitHub at launch: no network and no window of their own during a suite.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.startupUpdateCheck() }
+        #endif
+    }
+
+    /// The update check at startup (as Windows' WindTray, #650): when GitHub has a newer Wind for Mac,
+    /// open Settings on the update panel, because most people never open Settings. At most once a day per
+    /// version (`Updater.shownKey`), never over the first-run setup, never installs anything.
+    private func startupUpdateCheck() {
+        Updater.check { [weak self] msg in
+            guard let self, msg["status"] as? String == "available", let version = msg["version"] as? String else { return }
+            if self.settingsWindow.isOnboarding || !self.mag.config.onboarded { return }
+            let d = UserDefaults.standard
+            guard let stamp = UpdateCheck.startupStamp(version: version, day: Updater.today(), last: d.string(forKey: Updater.shownKey)) else { return }
+            d.set(stamp, forKey: Updater.shownKey)
+            Log.info("update check: \(version) available, opening Settings")
+            self.showSettings(onboard: false, openUpdate: "check")
+        }
     }
 
     /// Open the first-run setup at launch: it was never finished, or a permission Wind needs is
@@ -332,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() { showSettings(onboard: false) }
 
-    func showSettings(onboard: Bool) {
+    func showSettings(onboard: Bool, openUpdate: String = "") {
         settingsWindow.onCapture = { [weak self] on in self?.mag.bindsSuspended = on }
         settingsWindow.runningEngine = { DrawZoom.enabled ? (DrawZoom.backdrop ? "backdrop" : "draw") : "zoom" }
         settingsWindow.macStatus = { [weak self] in self?.macStatusDict() ?? [:] }
@@ -361,7 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         settingsWindow.show(config: mag.config, save: { [weak self] c in
             self?.saveConfig { $0 = c }
-        }, fixZoom: { [weak self] in self?.turnOffSystemZoom() }, onboard: onboard)
+        }, fixZoom: { [weak self] in self?.turnOffSystemZoom() }, onboard: onboard, openUpdate: openUpdate)
     }
 
     /// The icon shows while Wind lacks Accessibility whatever the setting: it is where Wind says so.
@@ -486,8 +515,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let p = Magnifier.pointer() ?? .zero
         let s: [String: Any] = [
             "started": started, "axTrusted": AXIsProcessTrusted(), "tap": mag.tapActive,
+            "version": Updater.current, "bundle": Bundle.main.bundleURL.path, "pid": Int(getpid()),
             "level": mag.level, "center": [mag.currentCenter.x, mag.currentCenter.y],
             "owner": "\(mag.viewOwner)", "locked": mag.isLocked, "inspect": mag.inspect,
+            "anchored": mag.anchored, "anchorEff": mag.anchorEff,
             "pointer": [p.x, p.y],
             "focusedWindow": focusedWindowTitle(), "keyFocusApp": keyFocusApp(),
             "screen": [CGDisplayBounds(CGMainDisplayID()).width, CGDisplayBounds(CGMainDisplayID()).height],
@@ -502,6 +533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "clearCursorCounts": ClearCursor.shared.counts,
             "windCursor": mag.windCursorAt.map { [$0.x, $0.y] } ?? [],
             "cursorCovered": mag.cursorCovered ?? 0, "handedOver": DrawZoom.handedOver, "drawCapturing": DrawZoom.shared.capturing,
+            "drawHiddenFromCapture": DrawZoom.hiddenFromCapture, "drawFrames": DrawZoom.shared.frames,
             "windCursorWindow": mag.windCursor.serverBounds.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? [],
             "cross": mag.crosshairAt.map { [$0.x, $0.y] } ?? [],
             "shot": shotState(),

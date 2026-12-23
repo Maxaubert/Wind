@@ -19,8 +19,9 @@
 Function windPageStart
   ; A silent install still calls a custom page's creator, and nsDialogs::Show with nothing to
   ; show never returns: /S would hang here forever. Abort in a creator means "skip this page",
-  ; which is exactly right.
+  ; which is exactly right. An update (/UPDATE) shows only the copy screen.
   ${If} ${Silent}
+  ${OrIf} $Update = 1
     Abort
   ${EndIf}
   ; Plain mode (kit.nsh, plain.nsh) shows the stock pages instead; skipping here skips every
@@ -57,6 +58,7 @@ FunctionEnd
 Function windWelcomeCreate
   ${If} ${Silent}
   ${OrIf} $Plain = 1
+  ${OrIf} $Update = 1
     Abort
   ${EndIf}
   ; once per run: Back returns here, and the art is already unpacked
@@ -75,7 +77,9 @@ FunctionEnd
 ; other one: whoever runs setup silently is deploying it deliberately, and LICENSE.txt lands
 ; next to Wind either way.
 Function windLicenceCreate
+  ; An update was accepted when Wind was installed.
   ${If} ${Silent}
+  ${OrIf} $Update = 1
     Abort
   ${EndIf}
   StrCpy $Screen 4
@@ -148,6 +152,11 @@ Function windCopyShow
   ${If} ${Silent}
   ${OrIf} $Plain = 1
     Return
+  ${EndIf}
+  ; An update (/UPDATE) starts here: the welcome screen that unpacks the art did not run.
+  ${If} $ArtDir == ""
+    InitPluginsDir
+    !insertmacro UNPACK_MEDIA
   ${EndIf}
   FindWindow $R4 "#32770" "" $HWNDPARENT
   GetDlgItem $R5 $R4 1004   ; progress bar

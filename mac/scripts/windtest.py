@@ -60,8 +60,11 @@ def relaunch_with_channel(direct=False, extra=None):
     with open(cfg, "w") as f: json.dump(c, f, indent=2)
     if direct:
         # Started from this shell so it inherits the terminal's permissions (Screen Recording for
-        # the draw engine) instead of prompting for its own.
-        subprocess.Popen([os.path.join(ROOT, "build/test/Wind.app/Contents/MacOS/Wind")],
+        # the draw engine) instead of prompting for its own. Render's overlay stays capturable
+        # (WIND_DRAW_CAPTURABLE=1): the ground-truth tools read the zoomed screen through it. Shipped, it is
+        # left out of other apps' captures; scripts/e2e_draw.py checks that with `drawshare hidden`.
+        env = dict(os.environ); env.setdefault("WIND_DRAW_CAPTURABLE", "1")
+        subprocess.Popen([os.path.join(ROOT, "build/test/Wind.app/Contents/MacOS/Wind")], env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     else:
         subprocess.run(["open", "-n", os.path.join(ROOT, "build/test/Wind.app")])
@@ -78,7 +81,7 @@ TEST_DEFAULTS_DROP = ["zoomInSpeed", "zoomOutSpeed", "wheelZoomSpeed", "smoothZo
                       "smoothZoomRamp", "zoomEaseOutMs", "keepPointerSpeed", "fullPointerSpeed", "panSmoothMs", "slowPrecision",
                       "mouseAlign", "lockTracking", "cursorSensitivity", "hidePointerWhileTracking", "logLevel",
                       "engine", "handover", "slowPanGlide", "cursor", "renderScaling",
-                      "wheelZoomMods", "wheelZoomMods2", "panLeft", "panRight", "panUp", "panDown", "hideCursor", "quit"]
+                      "wheelZoomMods", "wheelZoomMods2", "panLeft", "panRight", "panUp", "panDown", "hideCursor", "anchor", "quit"]
 # The binds the checks press. Since 2026-11-01 most actions have no preset, so the tests set their own
 # (the owner's own setup may have changed them too).
 TEST_BINDS = {"zoomIn": ["mouse4", "ctrl+opt+equal"], "zoomOut": ["mouse3", "ctrl+opt+minus"],

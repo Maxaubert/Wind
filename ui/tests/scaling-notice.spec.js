@@ -9,15 +9,13 @@ test.beforeEach(async ({ page }) => {
     window.__skipSplash = true;
     window.__msgs = [];
     window.__live = { maxLevel: '12', model: 'transform', uiTheme: 'dark' };
-    window.__saved = { ...window.__live };
     const listeners = new Set();
     const send = (data) => listeners.forEach((fn) => fn({ data }));
     window.chrome = { webview: {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
         window.__msgs.push(msg);
-        if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live }, saved: { ...window.__saved },
-          profiles: { names: ['Default'], active: 'Default' } });
+        if (msg.type === 'getConfig') send({ type: 'config', values: { ...window.__live } });
         else if (msg.type === 'setConfig') window.__live[msg.key] = msg.value;
       },
     } };
@@ -29,7 +27,7 @@ const sel = (page) => page.locator('[data-key="txSamplingMode"] select');
 const on = (page, row = sel(page)) => row.selectOption('1');
 const off = (page, row = sel(page)) => row.selectOption('0');
 const notice = (page) => page.getByRole('dialog', { name: 'Smooth scaling is experimental' });
-const writes = (page) => page.evaluate(() => window.__msgs.filter((m) => m.type === 'setConfig' || m.type === 'setConfigPersist')
+const writes = (page) => page.evaluate(() => window.__msgs.filter((m) => m.type === 'setConfig')
   .map((m) => m.key + '=' + m.value));
 const open = async (page) => { await page.goto('/'); await go(page, 'zoom'); };
 
@@ -94,7 +92,6 @@ test('checked + Use Smooth writes the opt-out key; a later Nearest and Smooth sh
   await expect(sel(page)).toHaveValue('1');
   expect(await writes(page)).toEqual(['uiHighResNoticeOff=1', 'txSamplingMode=1', 'txSamplingMode=0', 'txSamplingMode=1']);
   await off(page);
-  await expect(page.locator('.capsule')).toHaveCount(0);   // the opt-out key alone is never an unsaved change
 });
 
 test('unchecked Use Smooth keeps asking next time; Nearest never asks', async ({ page }) => {
@@ -109,7 +106,7 @@ test('unchecked Use Smooth keeps asking next time; Nearest never asks', async ({
 });
 
 test('an ini that already has the opt-out shows no notice', async ({ page }) => {
-  await page.addInitScript(() => { window.__live.uiHighResNoticeOff = '1'; window.__saved.uiHighResNoticeOff = '1'; });
+  await page.addInitScript(() => { window.__live.uiHighResNoticeOff = '1'; });
   await open(page);
   await on(page);
   await expect(notice(page)).toHaveCount(0);

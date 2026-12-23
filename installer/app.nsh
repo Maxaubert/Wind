@@ -30,6 +30,11 @@ Var SignFailed ; 1 when local signing failed: Wind has no UIAccess and will not 
 Var Accepted     ; the licence box: Continue does nothing until this is 1
 Var WindSession  ; this installer's Windows session: Wind is per session, so stop only that one
 Var LicenceDir   ; where "Read the full licence" put its copy, empty until then
+; 1 under /UPDATE: Wind's own "Restart to update" (#655). Only the copy screen shows, the autostart
+; choice stays as it is, and Wind starts again at the end (or after a failure, the Wind that is
+; there). Wind 0.35 and later start the NEXT version's Setup this way, so /UPDATE is a contract
+; that every later Setup keeps.
+Var Update
 
 ; ---- stop a running Wind -----------------------------------------------------
 ; An upgrade always runs over a live tray app holding its own exe open. Wind exposes an
@@ -79,9 +84,8 @@ Var LicenceDir   ; where "Read the full licence" put its copy, empty until then
     Sleep 500
   ${Loop}
 
-  ; WindConfig first, so it cannot relaunch Wind while we are stopping it. Force, because
-  ; a WM_CLOSE with unsaved settings opens a confirm dialog that would hang setup
-  ; (src\config_ui\main.cpp:490). It holds no OS state, so there is nothing to lose.
+  ; WindConfig first, so it cannot relaunch Wind while we are stopping it. By force: it
+  ; holds no OS state and saves every change at once, so there is nothing to lose.
   nsExec::Exec 'taskkill /IM WindConfig.exe /FI "SESSION eq $WindSession" /F'
   Pop $0
 
@@ -199,8 +203,8 @@ Var LicenceDir   ; where "Read the full licence" put its copy, empty until then
 
 ; ---- launching the app -------------------------------------------------------
 ; Plain Exec would hand Wind the installer's ADMIN token. wind::ResolveIniPath() would
-; then resolve %LOCALAPPDATA% to the administrator's profile, so magnifier.ini, the
-; profiles and the logs would land where the user never finds them, and a tray magnifier
+; then resolve %LOCALAPPDATA% to the administrator's profile, so magnifier.ini
+; and the logs would land where the user never finds them, and a tray magnifier
 ; would run elevated forever for no reason.
 ;
 ; Passing the path to explorer.exe hands the launch to the running shell, which owns the

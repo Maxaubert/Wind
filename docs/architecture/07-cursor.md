@@ -196,8 +196,9 @@ hotspot (`FitSpriteShape`, #494). The sprite shows at every level above 1x, sinc
 blanked from the first tick of the session. At zoom-in the sprite is stood up on the pointer
 before the blank (two `DwmFlush` passes) so the hand-off does not blink. The lock rule is the old
 one: a locked session stays locked with the pointer shown (`LockApplies` gets `nativeSession()`).
-Read at zoom-in, so a change applies to the next session. Shell input panels get the real pointer
-(below, #492). Not ported: the hook write path, cadence gates and idle context release, all off or
+Read at zoom-in, so a change applies to the next session. Over shell input panels the sprite
+changes band (below, #645). Going back to the arrow waits 120 ms (`ArrowSettle`): some windows flash
+the arrow on every mouse move (ChatGPT Skydive, up to about 90 ms), which flickered. Not ported: the hook write path, cadence gates and idle context release, all off or
 superseded before #369.
 
 ## Hiding the real pointer: blanker and crosshair
@@ -223,8 +224,9 @@ session; the Inspect crosshair is then a window of Wind's.
 
 **Bands.** A UIAccess crosshair lands in band 2; Start, taskbar thumbnails and tray flyouts are band
 16; the Snipping Tool overlay is band 17. `cursorBandAuto=1` (default) keeps twin windows: the
-band-16 one shows unless the foreground window's band is above 16, when the low one shows instead
-(pure rule: `src/cursor/sprite_layer.h`; checked only while the crosshair is drawn). `zorderBand` places the
+band-16 one shows unless the foreground window's band is above 16, another UIAccess program's window
+overlaps the sprite, or a shell input panel is open (#645); then the low one shows (pure rule:
+`src/cursor/sprite_layer.h`; checked while the sprite or crosshair is drawn). `EnumWindows` lists band 2 before band 16. `zorderBand` places the
 low window. The window is excluded from capture (otherwise it is frozen into snip screenshots) and
 from Aero Peek. The native pointer needs none of this: DWM draws it above every band.
 
@@ -243,7 +245,7 @@ mickeys. `LockDetector` (`src/cursor/lock_detector.*`, pure) decides, with hyste
 | Warp anchor | Jumps of 100 px or more landing within 6 px of one anchor, repeatedly; a recent landing blocks unlocking | `warpLock=1` |
 | Confinement box | 400+ mickeys in ~170 ms while every cursor position stays in a 30 px box | `warpLock=1` |
 | Hidden-cursor seed | Zoom-in over a covering foreground whose app already hid the cursor calls `seedLock()` | `warpLock=1` |
-| `lockApps` | Listed exes run locked outright while foreground | Always |
+| `appMouseLocked` | Mouse-locked game in a program's Actions rule: locked outright while it is in front | Always |
 
 - **A clip is a lock signal only when meaningfully smaller than the monitor.** A machine-wide
   work-area clip (desktop minus taskbar, ~95%) is common; any-clip ran every desktop session locked.
@@ -257,7 +259,7 @@ mickeys. `LockDetector` (`src/cursor/lock_detector.*`, pure) decides, with hyste
   `src/transform/native_cursor.h`; the tick's result is `t.lockEff`, which every gate reads). The locked path
   pans from raw mickeys and re-parks the real pointer once per tick; the native cursor IS the real
   pointer, so DWM drew it wherever the hand had moved it between ticks.
-  Field case: DOOM: The Dark Ages menus under `lockApps` (2026-10-07), measured at 4.7x as 22 px
+  Field case: DOOM: The Dark Ages menus under a forced lock (2026-10-07), measured at 4.7x as 22 px
   spread slow and 74 px medium with jumps to 118 px, against 0-2 px free. Games show the pointer
   in menus and hide it for mouselook, so the lock applies only while `GetCursorInfo` reports it
   hidden. The render engine keeps the plain rule. The log line is `lock  pointer shown: free`.
@@ -269,7 +271,7 @@ stateDiagram-v2
     Free --> Locked: confined clip
     Free --> Locked: 6 ticks raw-active + cursor frozen
     Free --> Locked: warp anchor or box tell (warpLock)
-    Free --> Locked: seedLock() (lockApps, hidden-cursor zoom-in)
+    Free --> Locked: seedLock() (appMouseLocked, hidden-cursor zoom-in)
     Locked --> Free: 3 ticks tracking input, no recent warp landing
 ```
 
@@ -434,8 +436,8 @@ turns held pan keys into a view delta in screen space, so the feel does not chan
 A toggle (`fixedViewVk`/`fixedViewMods`, `fixedViewOn`; Settings "Anchor to centre") that keeps the
 zoomed view on the centre of the session monitor, like a scope in a mouselook game.
 
-- `WM_HOTKEY` flips the runtime-only `t.viewFixed` (never written to the ini). It survives zoom-out,
-  reloads and profile switches while a key can still toggle it; with none left a reload clears it,
+- `WM_HOTKEY` flips the runtime-only `t.viewFixed` (never written to the ini). It survives zoom-out
+  and reloads while a key can still toggle it; with none left a reload clears it,
   as it does Hide pointer and Inspect (#628). Device-lost clears it. It may share Hide pointer's or
   Inspect's key (06, "Keys that share a combo"); shared with Inspect it shows nothing, since Inspect wins.
 - `t.fixedEff = viewFixed && zoomed && !inspect`, set in `ResolveTickModes`. Inspect wins.
@@ -460,24 +462,16 @@ zoomed view on the centre of the session monitor, like a scope in a mouselook ga
 
 ## Shell input panels and the keyboard layout menu
 
-The emoji picker, clipboard history and touch keyboard are composed above every window band, so
-only the real pointer shows over them. The taskbar keyboard layout menu (#569) behaves the same: it
-sits in band 3 (`ZBID_IMMERSIVE_IHM`, the input panels' band). A Native session needs nothing: DWM
-draws its pointer above the panels and keeps it centred, so the hand moves the pointer directly.
+The emoji picker, clipboard history, touch keyboard and the taskbar keyboard layout menu (#569, band
+3, `ZBID_IMMERSIVE_IHM`) cover the band-16 sprite. A Native session needs nothing: DWM draws its
+pointer above them. A Wind session shows its band-2 sprite window while one is open (#645).
 
-A Wind session (#283, ported back in #492) switches to the real pointer while a panel is open.
 `FocusTracker::shellPanelOpen` follows two windows (`src/track/shell_panel.h`, tested):
 `TextInputHost`'s `IME` window (open while uncloaked) and explorer's
 `Shell_InputSwitchTopLevelWindow`, "Input Flyout" (open while visible and uncloaked; it shows and
 hides). Cloak and show/hide hooks feed it, a close rescans for any other open panel, a 250 ms
-re-check runs while one is open, and a scan runs at start-up. `MapPointer` then freezes the pointer with
-a 1 px clip and moves it from raw mickeys at the learned desktop gain (Inspect's replay); the model
-hides the sprite, restores the cursor set, turns the cursor lens style on (the public prime only if
-no lens could be built) and moves the pin right after the view write (`ex.realPointer`), so DWM never
-draws one without the other. The freeze is hidden from the lock tell and the gain learner, tracking,
-keyboard pan, edge mode and the pan glide pause, and the saved clip goes back on close, Inspect entry
-and teardown (only while the clip is still the 1 px pin). Limitation: pens, touch and remote pointers
-set absolute positions, which the pin blocks, so they cannot steer over an open panel.
-The render engine's pointer sits under the panels, as before.
-Evidence and the rejected hook-write variant:
-[../history/SHELL-PANEL-CURSOR-FINDINGS.md](../history/SHELL-PANEL-CURSOR-FINDINGS.md).
+re-check runs while one is open, and a scan runs at start-up.
+
+Until #645 a Wind session switched to the real pointer, frozen by a 1 px clip that Wind moved
+(#283, #492). The owner had it removed. The render engine's pointer sits under the panels, as before.
+History: [../history/SHELL-PANEL-CURSOR-FINDINGS.md](../history/SHELL-PANEL-CURSOR-FINDINGS.md).

@@ -7,7 +7,7 @@ are frozen history cited from code, not kept in step with it.
 
 ## Commands
 - All build output goes to `build\` (exes, PDBs, `ui\dist` copy; objects in `build\obj\<target>\`),
-  never the repo root. A dev `build\Wind.exe` keeps its ini, profiles and logs in `build\`. See 11.
+  never the repo root. A dev `build\Wind.exe` keeps its ini and logs in `build\`. See 11.
 - `build.bat`: `Wind.exe` + `WindTray.exe` (uiAccess=false). Wind refuses to start without UIAccess;
   run a plain build with `WIND_ALLOW_NO_UIACCESS=1` (or `WIND_SELFTEST=1`).
 - `build.bat test`: builds and runs the doctest binary; exit 0 = pass.
@@ -35,8 +35,9 @@ are frozen history cited from code, not kept in step with it.
   `transform` (default) or `render`, picked per session by the pure `src/engine/engine_pick.h`. Auto
   (`hybrid`) was removed as an option (#508) and, like the retired `magnify`, parses as `transform`;
   do not revive either. See 03, 04, 05.
-- Profiles: `profiles\<Name>.ini` next to the live ini; the live ini is the session, the profile file
-  the saved state. See 08.
+- Actions (settings per program): one `actions=` key, pure model in `src/config/actions.*`, mirrored in
+  `ui/src/actions/actionsModel.js`. Rules go on top of the ini text and never write it. Every change is
+  saved at once; profiles are gone (0.34.0). See 08.
 - Settings UI: schema-driven Svelte (`ui/src/settings-schema.js`). Files both settings apps use (Windows `ui/`,
   Mac `mac/ui/`) live once in `ui-shared/src`, imported as `$shared/...`: a change there ships on both, so run
   both UI suites (`ui/` and `mac/ui/`). `HandleWebMessage` in
@@ -48,7 +49,7 @@ are frozen history cited from code, not kept in step with it.
 - **Logic the tests cover stays free of `<windows.h>`.** The test build compiles only the `.cpp`
   files listed in `build.bat :test`, with `WIND_TESTS` defined; a file that straddles puts its OS
   half under `#ifndef WIND_TESTS` (`config.cpp`). Thin Win32 I/O headers may be tested from a test
-  file that includes `<windows.h>` itself (`test_profiles_io.cpp`). See 11.
+  file that includes `<windows.h>` itself (`test_ini_io.cpp`). See 11.
 
 Chapter numbers refer to `docs/architecture/NN-*.md`.
 
@@ -72,11 +73,10 @@ Chapter numbers refer to `docs/architecture/NN-*.md`.
   Never add `QS_RAWINPUT`/`QS_INPUT` to the mask.
 - Tick counts depend on the refresh rate; derive new ones through `TicksAtHz`/`setTickRate`.
 - A config reload rebuilds `ZoomController`; UI-only keys are stripped by `StripUiOnlyKeys` so they
-  never reload. Add new UI-only keys to `kUiOnlyKeys` (`src/config/profiles.h`) and
-  `tests/fixtures/global_keys.txt` (the UI's `GLOBAL_KEYS` is tested against it).
+  never reload. Add new UI-only keys to `kUiOnlyKeys` (`src/config/ini_keys.h`).
 
 **Cursor (07)**
-- In a transform session the lock (`lockApps`, tells) applies only while the pointer is hidden
+- In a transform session the lock (`appMouseLocked`, tells) applies only while the pointer is hidden
   (`LockApplies`); gates read `t.lockEff`, not `t.detector.locked()`. See 07.
 - Native cursor (Mouse tracking = Native, both sampling modes; `src/transform/native_cursor.h`): DWM
   draws the real pointer via Wind's cursor lens (a hidden `WC_MAGNIFIER` window, built on the tick
@@ -101,11 +101,10 @@ Chapter numbers refer to `docs/architecture/NN-*.md`.
 - Tracking never moves the pointer: detached views (`t.viewDetached`); the pointer comes to the view
   on a mouse move. Never poll the Java Access Bridge at a fixed rate (reads follow bridge events,
   a window switch or a backed-off retry); load only Authenticode-signed bridge DLLs.
-- Shell input panels (emoji picker, Win+V) and the taskbar keyboard layout menu (#569,
-  `shell_panel.h`) need nothing in a Native session: DWM draws its pointer
-  above them. A Wind session shows the real pointer through the cursor lens while one is open, frozen
-  by a 1 px clip that Wind moves with the view (#492); keep that freeze hidden from the lock tell.
-  Never use hook-thread view writes for it.
+- Another UIAccess program's overlay (band 2) and the shell input panels (emoji picker, Win+V, the
+  keyboard layout menu, `shell_panel.h`) cover the band-16 sprite of a Wind session, so it then uses
+  its band-2 window (#645, `sprite_layer.h`). A Native session needs nothing. Do not bring back the
+  switch to a frozen real pointer (#492).
 
 **Input (06)**
 - Bound keys are swallowed by LL hooks with balanced down/up; release swallowed keys on teardown.
@@ -157,6 +156,8 @@ Chapter numbers refer to `docs/architecture/NN-*.md`.
 - An unreadable ini is not a missing one (another process may be mid-replace). Read the live ini for
   a read-modify-write with `wind::ReadLiveIni` and stop when it fails; never write defaults over an
   existing file. See 08.
+- Wind updates itself (#655): the running Wind starts the NEXT version's Setup with `/UPDATE` and reads
+  `update.pending` after the restart. Keep both, and the installer asset name and digest, working. See 11.
 
 ## Toolchain and workflow
 - Visual Studio is a prerelease channel here; `build.bat` calls vswhere with `-all -prerelease`.
@@ -166,6 +167,8 @@ Chapter numbers refer to `docs/architecture/NN-*.md`.
 - Every push to `main` that can change the binary rebuilds and republishes the installer
   (`.github/workflows/release.yml`). Bumping `src/version.h` (the only version declaration) cuts a
   new release; otherwise the current release's assets are refreshed. Never hand-upload an asset.
+- A PR that changes an app needs a new version and a plain-words section for it in `CHANGELOG.md`
+  (Mac: `mac/VERSION`, `mac/CHANGELOG.md`). `tools/changelog.ps1` gates it; no section, no release. See 11.
 - CI signs nothing. Setup signs the UIAccess build per PC (`installer/local-sign.ps1`). Never put the
   self-signed dev certificate in CI.
 - `alpha.yml` (manual) builds any branch as pre-release `v<ver>-alpha.<sha>`; it keeps the newest 5

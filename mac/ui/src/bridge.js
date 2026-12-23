@@ -12,7 +12,7 @@ export function post(msg) {
   if (mac) mac.postMessage(msg);
   else if (window.__windMock) window.__windMock(msg);
 }
-// getSession() resolves { values, runningModel }: values is config.json as strings (bools "1"/"0",
+// getSession() resolves { values, runningModel, openUpdate }: values is config.json as strings (bools "1"/"0",
 // numbers as text, bind lists comma-joined); runningModel the engine Wind runs now ("draw" or "zoom").
 // The first call after load is answered from window.__windInit (injected by the host before the page
 // runs); it is consumed once, so later calls (and a reload) always ask the host for fresh state.
@@ -21,7 +21,10 @@ export function getSession() {
   if (init) {
     delete window.__windInit;
     if (init.mac) window.__windInitMac = init.mac;   // getMacStatus answers its first call from it
-    return Promise.resolve({ values: init.values || {}, runningModel: init.runningModel || '' });
+    // openUpdate (only ever in the injected first state): "check" when the startup update check opened Settings,
+    // "failed:<version>" after a restart to update that did not install, "" otherwise (as Windows' bridge).
+    const o = init.openUpdate;
+    return Promise.resolve({ values: init.values || {}, runningModel: init.runningModel || '', openUpdate: o === true ? 'check' : String(o || '') });
   }
   return new Promise(resolve => {
     const off = onMessage(m => {

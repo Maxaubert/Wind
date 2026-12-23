@@ -3,6 +3,8 @@
 # ui/tests/keybind-rules.nodetest.mjs (ui/src/lib/keybindRules.js, `npm run test:rules`), so the two
 # rule sets cannot drift. "invalid" means parseBind cannot read the text.
 # Verdicts: ok, empty, mousebutton, modifier, needsmod, cmdalone, opttypes, invalid.
+# Lines starting "pair" are clash cases (bindPairVerdict in both): "pair <action> <bind> <action> <bind>
+# <verdict>", actions as Config names (zoomIn, ..., hideCursor, anchor, quit), verdicts apart, share or clash.
 
 # The defaults (Config.swift) are all allowed.
 ctrl+opt+left ok
@@ -151,3 +153,30 @@ ctrl+a ok
 ctrl+space ok
 ctrl+left ok
 ctrl+shift+1 ok
+
+# Two actions on one combo: the tap fires only the first (Action order), so Settings refuses it.
+pair zoomIn ctrl+opt+equal zoomOut ctrl+opt+equal clash
+pair zoomOut opt+ctrl+equal zoomIn ctrl+opt+equal clash
+pair zoomIn mouse4 inspect mouse4 clash
+pair quickZoom f13 hideCursor f13 clash
+pair panLeft ctrl+opt+left zoomIn ctrl+opt+left clash
+pair hideCursor cmd+escape quit cmd+esc clash
+# The three toggles (Inspect, Hide pointer, Anchor to centre) may share a combo: one press toggles all (Windows #632).
+pair hideCursor shift+mouse3 inspect shift+mouse3 share
+pair inspect ctrl+opt+i hideCursor CONTROL+OPTION+I share
+pair anchor f13 hideCursor f13 share
+pair inspect ctrl+opt+a anchor opt+ctrl+a share
+pair anchor f13 zoomIn f13 clash
+pair quit cmd+escape anchor cmd+esc clash
+pair anchor mouse4 inspect shift+mouse4 apart
+# Modifiers must match exactly, so a superset or subset combo never meets (unlike the Windows hook).
+pair zoomIn f13 zoomOut shift+f13 apart
+pair zoomIn ctrl+opt+equal zoomOut ctrl+opt+shift+equal apart
+pair inspect mouse4 hideCursor ctrl+mouse4 apart
+pair quit cmd+escape hideCursor cmd+opt+escape apart
+# Different keys or buttons, a key and a button, or one action listing a bind twice.
+pair zoomIn ctrl+opt+equal zoomOut ctrl+opt+minus apart
+pair zoomIn mouse4 zoomOut mouse5 apart
+pair zoomIn f13 zoomOut mouse4 apart
+pair zoomIn mouse4 zoomIn mouse4 apart
+pair panLeft ctrl+opt+left panRight ctrl+opt+right apart

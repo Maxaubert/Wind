@@ -33,7 +33,7 @@ inline constexpr const wchar_t* kInstanceMutexName = L"Local\\Wind_Magnifier_Sin
 // Auto-reset event Wind waits on: set it to make Wind quit cleanly (tray, Settings, installer, and a
 // successor Wind evicting the incumbent).
 inline constexpr const wchar_t* kQuitEventName = L"Local\\Wind_QuitRequest";
-// Serialises read-modify-write of the live ini across processes (profiles_io.h IniWriteLock).
+// Serialises read-modify-write of the live ini across processes (ini_io.h IniWriteLock).
 inline constexpr const wchar_t* kIniWriteMutexName = L"Local\\Wind_IniWrite";
 
 struct TrayShared {

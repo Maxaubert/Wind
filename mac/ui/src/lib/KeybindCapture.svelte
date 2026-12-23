@@ -9,7 +9,7 @@
   // goes through the shared rules (keybindRules.js, the mirror of Binds.swift bindVerdict); a refused
   // press keeps the keycap listening and says why, on screen and to screen readers.
   // While armed, Wind's own hotkeys are paused (captureBinds), so the old bind still reaches the page.
-  import { refusalText, parseBind } from './keybindRules.js';
+  import { refusalText, parseBind, findBindClash, clashText } from './keybindRules.js';
   import { eventMods, keyEventBind, mouseEventBind, formatBind, bindLabel, bindSpoken, bindVerdict, splitBinds } from './bindings.js';
   import { bindParts, modsGlyphs, modsSpoken } from './bindNames.js';
   import { setCapturing, capturing } from '$shared/lib/capture.js';
@@ -76,6 +76,8 @@
   function tryBind(b) {
     const v = bindVerdict(b);
     if (v !== 'ok') { refuse(v, bindLabel(b)); return; }
+    const clash = findBindClash(values || {}, row.key, b);   // another action on this combo would go dead
+    if (clash) { refusal = clashText(bindLabel(b), clash); liveMsg = refusal; return; }
     done(formatBind(b), bindSpoken(b));
   }
   function commitMods(m) {

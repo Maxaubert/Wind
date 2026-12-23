@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { allRows } from '../src/settings-schema.js';
-import { fill, GLOBAL_KEYS } from '../src/session.js';
+import { fill } from '../src/session.js';
 
 // Plain node:test, no browser: run with `npm run test:rules` (CI runs it too).
 // The Settings schema copies the core's defaults and slider ranges. tests/fixtures/config_defaults.txt
@@ -14,7 +14,6 @@ import { fill, GLOBAL_KEYS } from '../src/session.js';
 // fails when the fixture goes stale), so a default changed on either side fails one of the two tests.
 
 // Keys the page owns: the core never parses them, so they have no row in the fixture.
-// The tray-menu keys are UI-only too, but saved with a profile (2026-11-21), so they are not global.
 const TRAY_KEYS = new Set(['trayPerf', 'traySliders', 'traySliderOrder', 'trayToggles', 'trayToggleOrder']);
 const UI_ONLY = new Set(['uiPalette', 'showAdvanced', ...TRAY_KEYS]);
 
@@ -54,12 +53,11 @@ test('the fixture was read', () => {
 
 test('every default the page fills in matches the core default', () => {
   // fill() seeds every schema row's def plus the keybind defaults (KB_DEFAULTS in session.js).
-  const defaults = fill({ values: {} }).values;
+  const defaults = fill({});
   let n = 0;
   for (const [key, def] of Object.entries(defaults)) {
     if (UI_ONLY.has(key)) {
       assert.ok(!core.has(key), `${key} is listed as UI-only but the core parses it`);
-      assert.ok(GLOBAL_KEYS.has(key) || TRAY_KEYS.has(key), `${key} is UI-only, so it must also be a global (non-profile) key`);
       continue;
     }
     assert.ok(core.has(key), `${key}: the schema has a default but the core does not parse this key`);

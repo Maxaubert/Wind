@@ -217,7 +217,13 @@ Section "Wind" SEC_WIND
   ; The done screen is walked to by autoclose: the Next button it would otherwise wait for has
   ; been hidden since .onGUIInit. Plain mode keeps its Next button and its log, so it stops
   ; here and waits for the user, like any stock installer.
-  ${If} $Plain <> 1
+  ; An update (/UPDATE) has no done screen: Wind starts again from here, and Setup closes.
+  ${If} $Update = 1
+    ${If} $RunAfter == 1
+      !insertmacro WIND_LAUNCH_DEELEVATED
+    ${EndIf}
+    SetAutoClose true
+  ${ElseIf} $Plain <> 1
     SetAutoClose true
     ; That walk is a page swap no click started, so freeze here as a click would (issue #263);
     ; the done screen thaws after its first frame. Last, so a failure above never leaves it on.
@@ -226,6 +232,15 @@ Section "Wind" SEC_WIND
     ${EndIf}
   ${EndIf}
 SectionEnd
+
+; An update that stopped (another user's Wind would not close, a file could not be written): start
+; the Wind that is there again, so the user is not left without a magnifier. WindTray then finds the
+; old version and Settings says the update did not install.
+Function .onInstFailed
+  ${If} $Update = 1
+    !insertmacro WIND_LAUNCH_DEELEVATED
+  ${EndIf}
+FunctionEnd
 
 Section "Uninstall"
   !insertmacro WIND_QUIT_RUNNING
@@ -255,8 +270,8 @@ Section "Uninstall"
   ; the one unrecoverable installer bug, so only the files we wrote are named.
   RMDir "$INSTDIR"
 
-  ; The app's settings, profiles and logs. Default is to keep them, so reinstalling does
-  ; not silently discard someone's keybinds and profiles. SetShellVarContext current here
+  ; The app's settings and logs. Default is to keep them, so reinstalling does
+  ; not silently discard someone's keybinds. SetShellVarContext current here
   ; on purpose: this is the running user's data, not the machine's. /SD IDNO is what makes
   ; a silent uninstall keep the data rather than hang waiting on a prompt nobody can see.
   ; WHOSE data: the SIGNED-IN user's, which is not necessarily the elevated token's (issue
@@ -275,7 +290,7 @@ Section "Uninstall"
   ${If} $R9 != ""
   ${AndIf} ${FileExists} "$R9\Wind\*.*"
     MessageBox MB_YESNO|MB_ICONQUESTION \
-      "Remove Wind's settings, profiles and logs as well?$\n$\n$R9\Wind" \
+      "Remove Wind's settings and logs as well?$\n$\n$R9\Wind" \
       /SD IDNO IDNO keepData
     RMDir /r "$R9\Wind"
     keepData:
@@ -299,6 +314,20 @@ Function .onInit
   StrCpy $Accepted 0
   ; which page set runs: the picture, or the accessible stock pages (kit.nsh)
   !insertmacro WIND_PICK_PLAIN
+  ; /UPDATE: Wind's "Restart to update". Autostart stays as the user has it, not the default.
+  StrCpy $Update 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Update 1
+    ClearErrors
+    ReadRegStr $1 HKLM "${RUN_KEY}" "${RUN_VALUE}"
+    ${If} ${Errors}
+    ${OrIf} $1 == ""
+      StrCpy $WantAutostart 0
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
-// Settings page layout (#318, round 2 of the redesign #303). Seven groups: Hotkeys (Settings opens
-// here), Zoom, View, Screen, then below a divider Preferences, Tray menu, About. Each group has a
+// Settings page layout (#318, round 2 of the redesign #303). Groups: Hotkeys (Settings opens
+// here), Zoom, View, then below a divider Preferences, Actions, Tray menu, About. Each group has a
 // label, a sidebar icon (src/design/icons.js), a one-line description for its banner and cards of
 // rows. Names and descriptions follow the ia07 mockup copy table (decisions log, "Copy rules").
 //
@@ -9,9 +9,9 @@
 // uncaptioned card). A row flagged `adv` is an advanced row: it shows inline only while the global
 // showAdvanced key is on (Preferences), carries no marker, and search still finds it.
 //
-// Row types: keybind, slider, toggle, select, applist, engine (the engine select with the
+// Row types: keybind, slider, toggle, select, engine (the engine select with the
 // inline "Restart Wind"), palette (the Theme picker, `wide`: its control sits under the
-// text), profiles (dropdown + New), button, about. A row may carry showIf
+// text), button, about. A row may carry showIf
 // { key, eq } to hide it unless another setting has that value ({ key, ne } hides it when it does), or
 // offIf { key, eq } to keep it in place but dimmed and inert while that setting has the value; `tag`
 // adds a small label after the row's name (Experimental). A keybind row may carry `max` (how
@@ -38,9 +38,6 @@ export const groups = [
         { key: '__zoomOut', type: 'keybind', max: 2, label: 'Zoom out', keywords: ['shrink', 'smaller', 'reduce', 'back out', 'hotkey', 'shortcut', 'key', 'keybind', 'binding', 'button', 'mouse wheel', 'wheel', 'scroll', 'decrease'], desc: 'Hold a key or scroll to zoom out',
           buttonKey: 'zoomOutButton', vkKey: 'zoomOutVk', modsKey: 'zoomOutMods', buttonModsKey: 'zoomOutButtonMods',
           buttonKey2: 'zoomOutButton2', vkKey2: 'zoomOutVk2', modsKey2: 'zoomOutMods2', buttonModsKey2: 'zoomOutButton2Mods' },
-        // Keyboard-hook suspension (#156): trades key-interception for smooth panning, per app.
-        { key: 'noSwallowApps', type: 'applist', adv: true, label: 'Share zoom keys with these apps', keywords: ['exclude', 'exception', 'passthrough', 'pass through', 'allow', 'whitelist', 'block', 'swallow', 'conflict', 'game', 'program', 'exe', 'hook', 'keys'],
-          desc: 'Zoom keys also reach these apps', def: '' },
       ] },
       { caption: 'Extra keys', rows: [
         // Keyboard panning (#287): unbound by default (#307). The arrow keys are fixed and drawn by the
@@ -115,10 +112,6 @@ export const groups = [
         { key: 'txNativeCursor', type: 'select', label: 'Mouse tracking', keywords: ['tracking', 'mouse', 'pointer', 'cursor', 'native', 'windows', 'magnifier', 'follow', 'centring', 'centering', 'sprite', 'dwm', 'smooth', 'lag', 'wind'],
           desc: 'Who follows the mouse while zoomed', options: ['1', '0'], optionLabels: { '1': 'Native', '0': 'Wind' }, def: '1',
           showIf: { key: 'model', ne: 'render' } },
-        // Zoom lock detection (#221): games like DOOM pin the mouse to the screen centre, which would
-        // pin the zoom view there too. Listed apps get the view UNLOCKED from the pointer.
-        { key: 'lockApps', type: 'applist', adv: true, label: 'Mouse-locked games', keywords: ['lock', 'locked', 'fps', 'shooter', 'first person', 'mouselook', 'mouse look', 'camera', 'game', 'exe', 'program', 'unlock', 'exception', 'apps', 'pinned', 'centre'],
-          desc: 'The view follows the mouse in these games', def: '' },
       ] },
       { caption: 'Typing and focus', rows: [
         { key: 'trackCaret', type: 'toggle', label: 'Follow the text cursor', keywords: ['caret', 'typing', 'type', 'text', 'keyboard', 'insertion point', 'track', 'tracking', 'editor', 'notepad', 'word', 'input', 'write', 'follow'], desc: 'The view moves to where you type', def: 1 },
@@ -132,13 +125,32 @@ export const groups = [
       ] },
     ] },
 
+  // Actions: programs with their own settings. The list and each program's page are drawn by
+  // src/actions/ActionsPage.svelte (custom: 'actions'); this row adds a program, also from search.
+  { id: 'actions', label: 'Actions', icon: 'actions', custom: 'actions', bottom: true,
+    desc: 'Settings that change while a program is open',
+    cards: [
+      { caption: '', rows: [
+        { key: '__addProgram', type: 'button', label: 'Add a program', keywords: ['action', 'actions', 'app', 'application', 'per app', 'per program', 'game', 'exe', 'rule', 'automatic', 'switch', 'profile', 'preset', 'exception', 'exclude', 'in front', 'running', 'mouse locked', 'share keys'], desc: 'Give a program its own settings', btn: 'Add', action: 'addProgram' },
+      ] },
+    ] },
+
+  // Tray menu (#313): the Performance switch is an ordinary row; the two item lists are drawn by
+  // ui-shared/src/tray/ItemListsPage.svelte (custom: 'tray'). All five tray keys are UI-only.
+  { id: 'tray', label: 'Tray menu', icon: 'tray', custom: 'tray', bottom: true,
+    desc: 'What the tray menu shows and in what order',
+    cards: [
+      { caption: '', rows: [
+        { key: 'trayPerf', type: 'toggle', label: 'Performance in the tray', keywords: ['tray', 'menu', 'fps', 'frame time', 'graph', 'stats', 'statistics', 'zoom level', 'monitor', 'flyout', 'notification area', 'system tray', 'show', 'hide'], desc: 'Shows live zoom and frame stats', def: 1 },
+      ] },
+    ] },
+
   { id: 'prefs', label: 'Preferences', icon: 'general', bottom: true,
     desc: 'Appearance and everyday options',
     cards: [
       { caption: 'General', rows: [
         // Global UI-only key (uiPalette): the built-in theme, shared by Settings and the tray menu. One row of mini window cards, right-aligned like the other controls.
         { key: 'uiPalette', type: 'palette', label: 'Theme', keywords: ['palette', 'colour', 'color', 'colours', 'colors', 'appearance', 'look', 'dark', 'grey', 'gray', 'ember', 'ocean', 'high contrast', 'hicon', 'skin', 'style', 'accent', 'ui', 'interface'], desc: 'Pick the look of the app', def: 'grey' },
-        { key: '__profiles', type: 'profiles', label: 'Profile', keywords: ['preset', 'config', 'configuration', 'save', 'saved', 'profiles', 'switch', 'load', 'new', 'create', 'delete', 'rename', 'duplicate', 'set of settings', 'game profile', 'scheme', 'layout'], desc: 'A saved set of all settings' },
         // Global UI-only key (trayPinned, #436): WindTray writes the shell's IsPromoted flag for its own icon; the core never reads it.
         { key: 'trayPinned', type: 'toggle', label: 'Pin to taskbar', keywords: ['tray', 'taskbar', 'notification area', 'icon', 'clock', 'system tray', 'overflow', 'hidden icons', 'show', 'pin', 'corner', 'always visible', 'tray icon'], desc: 'Keeps the Wind icon next to the clock', def: 0 },
         // Global UI-only key: shows the advanced rows of every page.
@@ -160,19 +172,14 @@ export const groups = [
       ] },
     ] },
 
-  // Tray menu (#313): the Performance switch is an ordinary row; the two item lists are drawn by
-  // ui-shared/src/tray/ItemListsPage.svelte (custom: 'tray'). All five tray keys are global, never profile keys.
-  { id: 'tray', label: 'Tray menu', icon: 'tray', custom: 'tray', bottom: true,
-    desc: 'What the tray menu shows and in what order',
-    cards: [
-      { caption: '', rows: [
-        { key: 'trayPerf', type: 'toggle', label: 'Performance in the tray', keywords: ['tray', 'menu', 'fps', 'frame time', 'graph', 'stats', 'statistics', 'zoom level', 'monitor', 'flyout', 'notification area', 'system tray', 'show', 'hide'], desc: 'Shows live zoom and frame stats', def: 1 },
-      ] },
-    ] },
-
   { id: 'about', label: 'About', icon: 'about', desc: '', bottom: true,
     cards: [
       { caption: '', bare: true, rows: [{ key: '__about', type: 'about' }] },
+      // The updater (#650): the check is real, the install is still pretend.
+      { caption: '', rows: [
+        { key: '__checkUpdate', type: 'button', label: 'Check for updates', keywords: ['update', 'updates', 'upgrade', 'new version', 'latest', 'download', 'install', 'whats new', "what's new", 'release', 'changelog'],
+          desc: 'Wind also checks by itself when it starts', btn: 'Check', action: 'checkUpdate' },
+      ] },
     ] },
 ];
 

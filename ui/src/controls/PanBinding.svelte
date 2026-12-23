@@ -30,13 +30,13 @@
     // Arming clears a bound pan (the core would swallow the keys) but never wipes older custom keys.
     pre = now.kind === 'arrows' ? panPatch(now.mods) : null;
     snap = now;
-    if (pre) live(panPatch(0));
+    if (pre) live(panPatch(0), 'arm');
     armed = true;
     liveMsg = 'Listening. Hold one or two modifier keys, for example Control and Alt, then let go. The arrow keys are added automatically. Escape cancels, Tab leaves.';
   }
   function cancel() {
     if (!armed) return;
-    if (pre) live(pre);
+    if (pre) live(pre, 'cancel');
     armed = false; pre = null; refusal = ''; peak = 0;
     liveMsg = 'Cancelled. Binding unchanged.';
   }

@@ -33,7 +33,7 @@ struct Field { const char* key; Val (*get)(const Config&); };
 // field cannot be paired wrongly. A template key missing here fails the walk below.
 #define F(name) Field{ #name, [](const Config& c) { return V(c.name); } }
 const Field kFields[] = {
-    F(transformExclude), F(renderExclude), F(noSwallowApps), F(lockApps),
+    F(transformExclude), F(renderExclude), F(appShareKeys), F(appMouseLocked), F(appAnchor), F(actions),
     F(engineGame), F(engineAcrylic), F(engineDesktop), F(engineOther),
     F(zoomInButton), F(zoomOutButton), F(zoomInButton2), F(zoomOutButton2),
     F(recenterVk), F(cursorLockVk), F(recenterMods), F(cursorLockMods),

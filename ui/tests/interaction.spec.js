@@ -7,17 +7,14 @@ import { test, expect } from '@playwright/test';
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     const live = { maxLevel: '12', model: 'transform', uiTheme: 'dark' };
-    const saved = { ...live };
     const listeners = new Set();
     const send = (data) => listeners.forEach((fn) => fn({ data }));
-    const cfg = () => ({ type: 'config', values: { ...live }, saved: { ...saved },
-                         profiles: { names: ['Default'], active: 'Default' } });
+    const cfg = () => ({ type: 'config', values: { ...live } });
     window.chrome = { webview: {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
         if (msg.type === 'getConfig') send(cfg());
         else if (msg.type === 'setConfig') live[msg.key] = msg.value;
-        else if (msg.type === 'saveSession') { Object.assign(saved, live); send({ type: 'sessionSaved', ok: true }); }
         else if (msg.type === 'mpoState') send({ type: 'mpoState', disabled: false, bootKnown: true, atBoot: false });
       },
     } };
@@ -78,35 +75,28 @@ test('a mouse click leaves no focus ring on any control; Tab shows one', async (
   await hasRing(sel);
 });
 
-test('reduced motion: the capsule and a dialog carry no transition or animation', async ({ page }) => {
+const openDialog = async (page) => {   // the Smooth scaling notice
+  await page.locator('.side .it[data-g="zoom"]').click();
+  await page.locator('[data-key="txSamplingMode"] select').selectOption('1');
+};
+
+test('reduced motion: a dialog carries no transition or animation', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/');
-  await page.locator('.side .it[data-g="zoom"]').click();
-  const slider = page.locator('[data-key="maxLevel"] input[type=range]');
-  await slider.focus();
-  await page.keyboard.press('ArrowRight');
-  const cap = page.locator('.capsule');
-  await expect(cap).toBeVisible();
-  expect(await cap.evaluate((el) => el.getAnimations().length)).toBe(0);
   const tiny = (v) => v.split(',').every((d) => parseFloat(d) < 0.001);
-  expect(tiny(await css(cap, 'animation-duration'))).toBe(true);
-  expect(tiny(await css(cap.getByRole('button', { name: 'Save' }), 'transition-duration'))).toBe(true);
-  await page.keyboard.press('Control+q');
+  await openDialog(page);
   const box = page.locator('.mbox');
   await expect(box).toBeVisible();
   expect(tiny(await css(box, 'animation-duration'))).toBe(true);
 });
 
-test('normal motion: the capsule eases in and the dialog pops, both under 200 ms', async ({ page }) => {
+test('normal motion: the dialog pops in under 200 ms', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto('/');
   const t = await page.evaluate(() => [getComputedStyle(document.documentElement).getPropertyValue('--dur-fast').trim(),
     getComputedStyle(document.documentElement).getPropertyValue('--dur').trim()]);
   expect(t).toEqual(['120ms', '180ms']);
-  await page.locator('.side .it[data-g="zoom"]').click();
-  await page.locator('[data-key="maxLevel"] input[type=range]').focus();
-  await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('Control+q');
+  await openDialog(page);
   const box = page.locator('.mbox');
   await expect(box).toBeVisible();
   expect(parseFloat(await css(box, 'animation-duration'))).toBeCloseTo(0.18, 2);

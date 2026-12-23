@@ -4,20 +4,19 @@
 //
 // The original finding: nothing in the settings list had an accessible name, so the accessibility
 // tree read "checkbox, checked" with no hint which setting it was. These tests pin that fix and the
-// keyboard and focus work around it on the new sidebar, banner, card and capsule shell. Every one of
+// keyboard and focus work around it on the new sidebar, banner and card shell. Every one of
 // them is invisible in a screenshot.
 import { test, expect } from '@playwright/test';
 
-const GROUPS = ['hotkeys', 'zoom', 'view', 'prefs', 'tray', 'about'];
+const GROUPS = ['hotkeys', 'zoom', 'view', 'prefs', 'actions', 'tray', 'about'];
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.__msgs = [];
     // Built on the first getConfig so a test's own init script is already set.
-    let live, saved;
+    let live;
     const init = () => { if (live) return; live = { maxLevel: '12', zoomInVk: '33', zoomInButton: '2', cursorLockVk: '113', model: 'transform',
-      uiTheme: 'dark', trackCaret: '1', noSwallowApps: 'netflix.exe', showAdvanced: '1' };
-      saved = { ...live }; };
+      uiTheme: 'dark', trackCaret: '1', showAdvanced: '1' }; };
     const listeners = new Set();
     const send = (data) => listeners.forEach((fn) => fn({ data }));
     window.__hostSend = send;
@@ -25,10 +24,8 @@ test.beforeEach(async ({ page }) => {
       addEventListener: (_e, fn) => listeners.add(fn),
       postMessage: (msg) => {
         window.__msgs.push(msg);
-        if (msg.type === 'getConfig') { init(); send({ type: 'config', values: { ...live }, saved: { ...saved },
-          profiles: { names: ['Default', 'Gaming'], active: 'Default' } }); }
+        if (msg.type === 'getConfig') { init(); send({ type: 'config', values: { ...live } }); }
         else if (msg.type === 'setConfig') live[msg.key] = msg.value;
-        else if (msg.type === 'saveSession') { Object.assign(saved, live); send({ type: 'sessionSaved', ok: true }); }
         else if (msg.type === 'mpoState') send({ type: 'mpoState', disabled: false, bootKnown: true, atBoot: false });
       },
     } };
@@ -108,7 +105,8 @@ test('focus is visible', async ({ page }) => {
 
 test('a dialog takes focus, traps Tab, and gives focus back on close', async ({ page }) => {
   await page.goto('/');
-  const manage = page.locator('[data-key="noSwallowApps"]').getByRole('button', { name: /Manage/ });
+  await go(page, 'actions');
+  const manage = page.locator('[data-key="__addProgram"]').getByRole('button');
   await manage.focus();
   await page.keyboard.press('Enter');
   const dlg = page.getByRole('dialog');
@@ -121,32 +119,6 @@ test('a dialog takes focus, traps Tab, and gives focus back on close', async ({ 
   await page.keyboard.press('Escape');
   await expect(dlg).toHaveCount(0);
   await expect(manage).toBeFocused();
-});
-
-test('the unsaved-changes prompt announces itself as a labelled modal dialog', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'zoom');
-  await page.locator('[data-key="maxLevel"] input[type=range]').fill('20');
-  await page.getByRole('button', { name: 'Close' }).click();
-  const dlg = page.getByRole('dialog', { name: 'Unsaved changes' });
-  await expect(dlg).toBeVisible();
-  await expect(dlg).toHaveAttribute('aria-modal', 'true');
-  expect(await page.evaluate(() => !!document.activeElement.closest('[role=dialog]'))).toBe(true);
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-});
-
-test('the capsule is reachable by keyboard and its buttons are named', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'zoom');
-  await page.locator('[data-key="maxLevel"] input[type=range]').fill('20');
-  const cap = page.locator('.capsule');
-  await expect(cap.getByRole('button', { name: 'Save' })).toBeVisible();
-  await expect(cap.getByRole('button', { name: 'Discard' })).toBeVisible();
-  await cap.getByRole('button', { name: 'Save' }).focus();
-  await page.keyboard.press('Enter');
-  await expect(cap).toHaveCount(0);
-  expect(await page.evaluate(() => window.__msgs.filter((m) => m.type === 'saveSession').length)).toBe(1);
 });
 
 test('the sidebar is a navigation landmark that marks the current page', async ({ page }) => {
@@ -171,14 +143,6 @@ test('decorative icons are hidden from the accessibility tree', async ({ page })
     .filter((s) => !s.closest('[aria-hidden=true]') && s.getAttribute('aria-hidden') !== 'true' && !s.getAttribute('aria-label')
       && !s.closest('button[aria-label]')).length);
   expect(exposed).toBe(0);
-});
-
-test('Save is announced through the live region', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'zoom');
-  await page.locator('[data-key="maxLevel"] input[type=range]').fill('20');
-  await page.locator('.capsule').getByRole('button', { name: 'Save' }).click();
-  await expect(page.locator('[role=status][aria-live=polite]')).toContainText('Settings saved');
 });
 
 test('Tab escapes an armed keybind capture instead of binding Tab', async ({ page }) => {
@@ -215,11 +179,9 @@ test('the theme picker is a radio group with arrow-key navigation', async ({ pag
   expect((await page.evaluate(() => window.__msgs.filter((m) => m.type === 'setConfig' && m.key === 'uiPalette'))).length).toBe(1);
 });
 
-test('the profile selector has an accessible name and the search box is a labelled search field', async ({ page }) => {
+test('the search box is a labelled search field', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('searchbox', { name: 'Search settings' })).toBeVisible();
-  await go(page, 'prefs');
-  await expect(page.locator('[data-key="__profiles"] .trig')).toHaveAccessibleName(/profile/i);
 });
 
 // ---- #514: NVDA read Settings as "an overlaid window" ----------------------------------------------
@@ -227,61 +189,28 @@ test('the profile selector has an accessible name and the search box is a labell
 test('while a prompt is open the rest of the app is inert, and it comes back on close', async ({ page }) => {
   await page.goto('/');
   await go(page, 'zoom');
-  await page.locator('[data-key="maxLevel"] input[type=range]').fill('20');
-  const closeBtn = page.locator('.tb').getByRole('button', { name: 'Close' });
-  await closeBtn.click();
-  const dlg = page.getByRole('dialog', { name: 'Unsaved changes' });
+  const opener = page.locator('[data-key="txSamplingMode"] select');
+  await opener.focus();
+  await opener.selectOption('1');
+  const dlg = page.getByRole('dialog', { name: 'Smooth scaling is experimental' });
   await expect(dlg).toBeVisible();
+  await expect(dlg).toHaveAttribute('aria-modal', 'true');
   // Every app layer behind the prompt is inert; the live region stays live for announcements.
-  for (const sel of ['.body', '.tb', '.capsule']) await expect(page.locator(sel)).toHaveJSProperty('inert', true);
+  for (const sel of ['.body', '.tb']) await expect(page.locator(sel)).toHaveJSProperty('inert', true);
   await expect(page.locator('.wnd > [role=status][aria-live=polite]')).toHaveJSProperty('inert', false);
   expect(await dlg.evaluate((d) => !!d.closest('[inert]'))).toBe(false);
   // Chromium's own accessibility tree (what NVDA reads) holds only the dialog: no page landmark,
-  // sidebar, window button or capsule button.
+  // sidebar or window button.
   const cdp = await page.context().newCDPSession(page);
   const { nodes } = await cdp.send('Accessibility.getFullAXTree');
   const shown = nodes.filter((n) => !n.ignored).map((n) => [n.role && n.role.value, n.name && n.name.value]);
   expect(shown.filter(([r]) => r === 'main' || r === 'navigation')).toEqual([]);
   expect(shown.filter(([r]) => r === 'button').map(([, nm]) => nm).sort())
-    .toEqual(['Discard', 'Keep for this session', 'Save']);
+    .toEqual(['Cancel', 'Use Smooth']);
   await page.keyboard.press('Escape');
   await expect(dlg).toHaveCount(0);
   expect(await page.evaluate(() => document.querySelectorAll('[inert]').length)).toBe(0);
-  await expect(closeBtn).toBeFocused();
-});
-
-test('a dialog inside the page (app list) inerts the rest of the app but not itself', async ({ page }) => {
-  await page.goto('/');
-  await page.locator('[data-key="noSwallowApps"]').getByRole('button', { name: /Manage/ }).click();
-  const dlg = page.getByRole('dialog');
-  await expect(dlg).toBeVisible();
-  expect(await dlg.evaluate((d) => !!d.closest('[inert]'))).toBe(false);
-  await expect(page.locator('.side')).toHaveJSProperty('inert', true);
-  await expect(page.locator('.tb')).toHaveJSProperty('inert', true);
-  await expect(page.locator('main .banner')).toHaveJSProperty('inert', true);
-  await expect(dlg.getByRole('button', { name: 'Add program...' })).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(dlg).toHaveCount(0);
-  expect(await page.evaluate(() => document.querySelectorAll('[inert]').length)).toBe(0);
-});
-
-test('the save capsule is a labelled region, not a live region, and the first change is announced once', async ({ page }) => {
-  await page.goto('/');
-  await go(page, 'zoom');
-  const live = page.locator('.wnd > [role=status][aria-live=polite]');
-  await page.locator('[data-key="maxLevel"] input[type=range]').fill('20');
-  const cap = page.locator('.capsule');
-  await expect(cap).toBeVisible();
-  expect(await cap.getAttribute('role')).toBe('region');
-  expect(await cap.getAttribute('aria-live')).toBeNull();
-  expect(await cap.evaluate((c) => !!c.querySelector('[role=status], [aria-live]'))).toBe(false);
-  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toBeVisible();
-  await expect(live).toContainText('Unsaved changes');
-  // A second change does not repeat it.
-  await page.evaluate(() => { document.querySelector('.wnd > [role=status]').textContent = ''; });
-  await page.locator('[data-key="maxLevel"] input[type=range]').fill('18');
-  await expect(cap).toContainText('1 unsaved change');
-  await expect(live).toHaveText('');
+  await expect(opener).toBeFocused();
 });
 
 test('the title bar is no banner landmark and follows the page in the DOM', async ({ page }) => {

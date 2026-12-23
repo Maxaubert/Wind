@@ -15,7 +15,9 @@
 #include <fstream>
 #include "config.h"
 #include "config_path.h"
-#include "profiles_io.h"
+#include "ini_io.h"
+#include "actions.h"
+#include "app_watch.h"
 #include "drag_follow.h"
 #include "engine_pick.h"
 #include <thread>
@@ -135,6 +137,14 @@ struct TickState {
     wind::PointerHistory ptrHist;           // the pointer per tick, for a game-drawn cursor (#443)
     bool           gameCursor = false;      // a game draws its own cursor (edge-logged)
     std::string    lastCoreIni;             // stripped ini fingerprint (skip UI-only reloads)
+    // Actions (src/config/actions.h): cfg is lastCoreIni plus the lines of the rules that apply now.
+    std::vector<wind::AppRule> rules;
+    std::string    ruleLines;               // what cfg was built with
+    bool           rulesDirty = true;       // the ini changed: build cfg even if the lines are the same
+    HWND           frontHwnd = nullptr;     // last real program in front, and its exe
+    std::string    frontExe;
+    std::vector<std::string> runningExes;
+    wind::AppWatch appWatch;
     bool           configRetry = false;     // last reload found the ini unreadable: check again
     POINT          lastSetVirtual{};  // MEASURED post-present pointer position (virtual px), the
                                       // baseline for the next tick's hand delta (issue #169: never
@@ -161,9 +171,6 @@ struct TickState {
     wind::ViewOwnerState viewOwner;
     double viewCx = 0.0, viewCy = 0.0;
     bool   viewDetached = false;   // last tick drew a detached frame
-    bool   panelFreeze = false;    // #283/#492: a Wind session's real pointer is frozen and moved by Wind
-    double panelX = 0, panelY = 0; // its desktop position (sub-pixel)
-    RECT   panelSavedClip{};       // the clip to give back when the panel closes
     RECT   inspectSavedClip{};     // the clip Inspect's 1px freeze replaced, given back at its exit
     wind::KeyPan keyPan;           // keyboard panning motion (#287)
     // Event-driven idle (#71): the loop slept before this tick (clamp the motion dt, keep the raw
@@ -238,7 +245,6 @@ struct TickState {
     IMagnifierModel* wantModel = nullptr;   // hybrid stickiness: candidate engine and how long it
     unsigned long long wantSinceMs = 0;     //   has been the candidate (debounces foreground reads)
     unsigned long long kbHookDivergentSinceMs = 0;  // LL keyboard-hook watchdog dwell (issue #156)
-    unsigned long long lastFgProbeMs = 0;           // throttles the game-foreground probe to ~10Hz
     std::wstring transformExe;      // exe of the app under the current/last transform game session
     unsigned long long lastTransformGameMs = 0;  // TDR-backstop window (device-lost attribution)
     // Per-HWND cache for the exe-derived pick predicates (shell class, exclusion list, churny
@@ -254,7 +260,6 @@ struct TickState {
     bool fgCacheBackdrop = false;    // window declares a DWM system backdrop (Mica/acrylic/tabbed)
     bool fgCacheProtected = false;   // window or a descendant is capture-protected (DRM)
     bool fgCacheRenderExcl = false;  // exe listed in renderExclude
-    bool fgCacheLockApp = false;     // exe listed in lockApps
     bool monRotated = false;         // target output is portrait; read at each zoom-in (M3)
     bool probePrevLDown = false;    // dead-zone probe (probeClicks=1): left-click edge detect
     unsigned probeTraceTick = 0;    // dead-zone probe (probeClicks=2): trace decimation counter
@@ -445,7 +450,6 @@ static void RefreshFgCache(TickState& t, HWND fgw) {
     t.fgCacheBackdrop = HasSystemBackdrop(fgw);
     t.fgCacheProtected = IsCaptureProtectedFg(fgw);
     t.fgCacheRenderExcl = FgExeInList(fgw, t.cfg.renderExclude);   // same narrowing as transformExclude
-    t.fgCacheLockApp = FgExeInList(fgw, t.cfg.lockApps);
 }
 
 // Fill the per-window-type half of the pick inputs. Both pick sites (zoom-in and the mid-zoom
@@ -608,7 +612,7 @@ static void UpdateCursorTint(TickState& t) {
 static wind::TrayShared* g_trayBlock = nullptr;
 
 // Event-driven idle (#71): read LIVE right before the wait, so nothing that arrived during the last
-// tick is slept on. Keyboard binds the hook cannot see (hook suspended for noSwallowApps, failed,
+// tick is slept on. Keyboard binds the hook cannot see (hook suspended by appShareKeys, failed,
 // or a bind outside the tracked set) are polled with GetAsyncKeyState, so they keep the loop ticking.
 static bool IdleNow(TickState& t) {
     wind::IdleInputs ii;
@@ -778,12 +782,11 @@ static TickClock BeginTick(TickState& t) {
 
 // Config hot-reload, core-relevant change: apply the newly parsed config nc (re-binds, hotkeys,
 // live engine prefs) and rebuild the zoom controller and mapper with the live level and centre.
-static void ApplyReloadedConfig(TickState& t, Config& nc, const std::string& stripped) {
-    t.lastCoreIni = stripped;
+static void ApplyReloadedConfig(TickState& t, Config& nc) {
     // Issue #242: the high-res/MPO option is atomic at restart - while an MPO restart is
     // pending (registry != boot) the BOOT state's look holds in both directions, and
-    // crisp never runs on an MPO-enabled boot (the 16-bit TDR combo; covers profile
-    // switches and hand edits too). The ini keeps the user's intent.
+    // crisp never runs on an MPO-enabled boot (the 16-bit TDR combo; covers hand
+    // edits too). The ini keeps the user's intent.
     if (int eff = EffectiveSamplingMode(nc.txSamplingMode, g_mpoDisabled,
                                         wind::MpoDisabledInRegistry(), nc.tdrTest,
                                         nc.mpoNearestGuard != 0);
@@ -815,9 +818,14 @@ static void ApplyReloadedConfig(TickState& t, Config& nc, const std::string& str
         g_input.setPanKeys(pv, pm);   // keyboard panning (#287)
     }
     UpdateToggleKeys(t.hwnd, nc);   // Hide pointer / anchor hotkeys, and which toggles share a key (#632)
-    // A toggle no key can reach any more (switch off, key cleared, a profile without it, or a new combo
+    // A toggle no key can reach any more (switch off, key cleared, a rule without it, or a new combo
     // another app owns) is switched off here, or it would stay on until Wind restarts (#512, #628).
-    if (t.viewFixed && !ToggleHasTrigger(ToggleId::Anchor)) {
+    // A rule switches the anchor when it starts and when it stops; in between the hotkey owns it.
+    if (nc.appAnchor != t.cfg.appAnchor) {
+        t.viewFixed = nc.appAnchor != 0;
+        wind::Log(wind::LogLevel::Info, "core", "view anchor %s (actions)", t.viewFixed ? "on" : "off");
+    }
+    if (t.viewFixed && !nc.appAnchor && !ToggleHasTrigger(ToggleId::Anchor)) {
         t.viewFixed = false;
         wind::Log(wind::LogLevel::Info, "core", "view anchor off (no key can toggle it now)");
     }
@@ -845,19 +853,72 @@ static void ApplyReloadedConfig(TickState& t, Config& nc, const std::string& str
     // an edited list only took effect on the next foreground change, which reads as the
     // setting not working.
     t.fgCacheHwnd = nullptr;
-    // PRESERVE THE LIVE ZOOM ACROSS THE RELOAD (issue #234). ZoomController starts at its
-    // minimum, so rebuilding it for a possibly-changed maxLevel used to drop whatever the
-    // user was zoomed to: change any core setting while zoomed and the view collapsed to
-    // 1x instantly. That is exactly the moment someone tunes zoom speed or smoothing and
-    // watches the effect. setLevel clamps into the new range, so a maxLevel lowered below
-    // the current level lands on the new ceiling rather than snapping home. The mapper's
-    // centre is preserved two lines below for the same reason; the level was just missed.
-    const double keepLevel = t.zoom.level();
-    t.zoom = ZoomController(1.0, nc.maxLevel);
-    t.zoom.setLevel(keepLevel);
+    // PRESERVE THE LIVE ZOOM ACROSS THE RELOAD (issue #234): a new controller started at 1x, so
+    // changing any core setting while zoomed collapsed the view. Only the ceiling can change here
+    // (speeds and ease-out are applied every tick): setMaxLevel clamps the level and a wheel target
+    // into it, so a lowered maxLevel lands on the new ceiling, and a running wheel glide or release
+    // ease-out carries on. That matters for Actions, whose rule switches reload in mid-zoom
+    // (audit 2026-12-20). The mapper's centre is preserved below for the same reason.
+    t.zoom.setMaxLevel(nc.maxLevel);
     double ocx = t.mapper.centerX(), ocy = t.mapper.centerY();   // preserve position
     t.mapper = CursorMapper(t.mon.w, t.mon.h);
     t.mapper.reset(ocx, ocy);
+}
+
+static void TakeIniText(TickState& t, const std::string& stripped) {
+    t.lastCoreIni = stripped;
+    const auto vals = wind::ReadIniValues(stripped);
+    const auto it = vals.find("actions");
+    t.rules = wind::ParseActions(it == vals.end() ? std::string() : it->second);
+    t.rulesDirty = true;
+    std::vector<std::string> need;
+    for (const auto& r : t.rules) if (r.on && !r.front) need.push_back(r.exe);
+    t.appWatch.watch(need);
+    if (need.empty()) t.runningExes.clear();
+}
+
+// The program in front, for the rules. Shell surfaces, overlays and Wind's own windows are passed over:
+// the last program keeps counting while it still has a window to come back to. A window of a program
+// some rule names always counts, whatever its style.
+static void TrackFrontProgram(TickState& t) {
+    bool any = false;
+    for (const auto& r : t.rules) any = any || (r.on && r.front);
+    if (!any) { t.frontHwnd = nullptr; t.frontExe.clear(); return; }
+    HWND fg = GetForegroundWindow();
+    if (fg && fg == t.frontHwnd) return;
+    static HWND s_passed = nullptr;   // one process query per foreground change
+    if (fg && fg != s_passed) {
+        const std::string exe = wind::NarrowUtf8(ExeNameOf(fg));
+        bool named = false;
+        for (const auto& r : t.rules) named = named || (r.on && r.front && wind::SameExe(r.exe, exe));
+        const bool own = wind::SameExe(exe, "Wind.exe") || wind::SameExe(exe, "WindConfig.exe") || wind::SameExe(exe, "WindTray.exe");
+        if (named || (!own && !exe.empty() && !IsOverlayFg(fg))) {
+            t.frontHwnd = fg; t.frontExe = exe; s_passed = nullptr;
+            return;
+        }
+        s_passed = fg;
+    }
+    if (t.frontHwnd && (!IsWindow(t.frontHwnd) || IsIconic(t.frontHwnd))) { t.frontHwnd = nullptr; t.frontExe.clear(); }
+}
+
+// Tick phase: rebuild cfg when the ini changed or another set of rules applies. Waits while a bound key
+// or button is held, so a hold never loses its release to a rebind.
+static void ApplyActions(TickState& t) {
+    TrackFrontProgram(t);
+    t.appWatch.take(t.runningExes);
+    const std::string lines = wind::ActiveOverrides(t.rules, t.frontExe, t.runningExes);
+    if (!t.rulesDirty && lines == t.ruleLines) return;
+    const auto& st = g_input.state();
+    if (lines != t.ruleLines && (st.inHeld.load() || st.outHeld.load() || g_input.anyBoundKeyPressed())) return;
+    if (lines != t.ruleLines) {
+        std::string one = lines;
+        for (char& ch : one) if (ch == '\n') ch = ' ';
+        wind::Log(wind::LogLevel::Info, "actions", "front=%s own settings: %s", t.frontExe.c_str(), one.empty() ? "none" : one.c_str());
+    }
+    t.rulesDirty = false;
+    t.ruleLines = lines;
+    Config nc = ParseConfig(t.lastCoreIni + "\n" + lines);
+    ApplyReloadedConfig(t, nc);
 }
 
 // Tick phase: config hot-reload (rawDt drives the check cadence).
@@ -911,8 +972,6 @@ static void PollConfigReload(TickState& t, double rawDt) {
             std::string stripped = readOk ? wind::StripUiOnlyKeys(raw) : std::string();
             const wind::ReloadVerdict verdict = wind::DecideReload(readOk, stripped, t.lastCoreIni);
             const bool loaded = verdict.reload;
-            Config nc;
-            if (loaded) nc = ParseConfig(raw);
             if (verdict.retry) {
                 if (!t.configRetry)
                     wind::Log(wind::LogLevel::Warn, "config", "ini unreadable on reload, keeping the running settings");
@@ -921,12 +980,12 @@ static void PollConfigReload(TickState& t, double rawDt) {
                 t.lastMtime = m;
                 t.configRetry = false;
             }
-            if (loaded) ApplyReloadedConfig(t, nc, stripped);   // core-relevant change guard (StripUiOnlyKeys)
+            if (loaded) TakeIniText(t, stripped);   // core-relevant change guard (StripUiOnlyKeys); ApplyActions builds cfg
         }
     }
 }
 
-// Tick phase: foreground watch (launch-quiesce cover, noSwallowApps hook suspension) and the
+// Tick phase: foreground watch (launch-quiesce cover, appShareKeys hook suspension) and the
 // LL keyboard-hook watchdog.
 static void WatchForegroundAndKbHook(TickState& t) {
     // Suspend the LL keyboard hook while a borderless fullscreen app (a game) is foreground.
@@ -950,7 +1009,7 @@ static void WatchForegroundAndKbHook(TickState& t) {
     // changes maybe once a minute. Worst case the swap lands 100 ms late, which nobody can feel.
     // OPT-IN, off by default: unconfigured, the hook stays installed and keys are swallowed
     // everywhere exactly as before, and this costs a single string check per tick (no window
-    // queries at all). Configure noSwallowApps (per-app, the only knob) to trade swallowing for
+    // queries at all). An Actions rule with "Share zoom keys" (appShareKeys) trades swallowing for
     // smooth panning in that app.
     {   // Launch-quiesce cover watch (see TrackLaunchCover): probe at ~4Hz so a launching game's
         // cover is SIGHTED while the user is still idle and the 1.5s hold burns down before any
@@ -965,17 +1024,7 @@ static void WatchForegroundAndKbHook(TickState& t) {
             TrackLaunchCover(t, fg, cover, borderless);
         }
     }
-    if (t.cfg.noSwallowApps.empty()) {
-        g_input.setKeyboardHookWanted(true);   // idempotent: only posts on an actual change
-    } else {
-        const unsigned long long nowMs = GetTickCount64();
-        if (nowMs - t.lastFgProbeMs >= 100) {
-            t.lastFgProbeMs = nowMs;
-            // Does NOT require fullscreen: the user named the app, so honour it whenever that app
-            // is in front (windowed play, borderless, either way).
-            g_input.setKeyboardHookWanted(!IsNoSwallowApp(GetForegroundWindow(), t.cfg));
-        }
-    }
+    g_input.setKeyboardHookWanted(t.cfg.appShareKeys == 0);   // idempotent: only posts on an actual change
     // LL keyboard-hook watchdog (issue #156). Windows SILENTLY evicts a low-level hook whose
     // callback misses LowLevelHooksTimeout: no notification, no error, the handle stays valid and
     // KbProc simply never fires again. A game's launch load spike is exactly when that happens -
@@ -1385,20 +1434,7 @@ static void EnterSession(TickState& t, bool zoomed, bool inspect) {
     { wind::SpanScope span_(wind::kSpanActivate); t.model->onActivate(); }     // grab a live frame, not a stale cached one
 }
 
-// Leave the shell-panel freeze (#283, #492): give the saved clip back. Runs from the in-session
-// exit, Inspect entry (before Inspect pins its own 1px clip) AND the active -> idle teardown: a
-// quick-zoom snap-out drops the level to 1x in one tick, skipping the in-session branch, which left
-// the pointer pinned to one pixel (review #284). The clip is restored only while it is still our
-// 1px pin: anything that took the clip since (a game, another tool) wins over a stale snapshot.
-static void EndPanelFreeze(TickState& t) {
-    if (!t.panelFreeze) return;
-    RECT cur{};
-    if (GetClipCursor(&cur) && cur.right - cur.left <= 1 && cur.bottom - cur.top <= 1)
-        ClipCursor(&t.panelSavedClip);
-    t.panelFreeze = false;
-}
-
-// Inspect exit: give back the clip its freeze replaced (review #494), as EndPanelFreeze does. A
+// Inspect exit: give back the clip its freeze replaced (review #494). A
 // work-area utility or a windowed game owned it, and dropping it to NULL lost that confinement.
 // Inspect re-asserts its pin every tick, so the clip here is ours; with nothing worth restoring
 // (no clip, or a pin) it stays released. Runs after the exit warp, which must reach the look
@@ -1416,7 +1452,6 @@ static void RestoreInspectClip(TickState& t) {
 // Inspect enter: freeze the real cursor, seed the look point, and decide game-inspect.
 // Zeroes this tick's raw motion so the first tick after entry pans by zero.
 static void EnterInspect(TickState& t, bool zoomed, int& rawDx, int& rawDy) {
-    EndPanelFreeze(t);   // Inspect reads the clip below and pins its own
     // Freeze the real cursor where it is; the look point (mapper center) starts there.
     POINT pt; GetCursorPos(&pt);
     // Read before the freeze clip below replaces the clip (M4, InspectLockTell).
@@ -1504,7 +1539,7 @@ static void ExitInspect(TickState& t) {
 }
 
 // Active tick: the pan delta in one of three regimes (free, locked, Inspect), with the lock
-// detector, lockApps, LockApplies, the gain learner and drag-follow. cur is the start-of-tick read.
+// detector, appMouseLocked, LockApplies, the gain learner and drag-follow. cur is the start-of-tick read.
 struct PanDelta { POINT cur; int curDx, curDy; int dx, dy; bool dragFollow; };
 static PanDelta ResolvePanDelta(TickState& t, bool inspect, double lvl, double dt, int rawDx, int rawDy) {
     // Resolve the pan delta. FREE: the OS cursor's own motion since we last placed it - Windows'
@@ -1549,27 +1584,16 @@ static PanDelta ResolvePanDelta(TickState& t, bool inspect, double lvl, double d
         if (((t.cfg.mouseAlign == 1 && t.viewDetached) || t.fixedEff) && !clipConfined &&
             wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom))
             rawMag = 0;
-        // Shell panel freeze (#283, #492): the 1px clip and the frozen pointer are OURS, and they look
-        // exactly like mouselook. Fed to the tell, it flapped LOCKED/free every ~20 ms, each flip
-        // leaving and re-entering the panel regime (sprite and real pointer swapped per flip): the
-        // field flicker. Hide both while the freeze is ours.
-        if (t.panelFreeze) { clipConfined = false; rawMag = 0; }
         bool locked = t.detector.update(clipConfined,
                                         rawMag,
                                         std::abs(curDx) + std::abs(curDy),
                                         t.cfg.warpLock != 0, cur.x, cur.y);
-        // lockApps (issue #221): listed foreground exe = locked outright, no heuristics.
-        // The list IS the feature (empty = off); warpLock=1 adds the smart tells globally.
+        // appMouseLocked (issue #221, an Actions rule): locked outright, no heuristics. warpLock=1 adds the smart tells globally.
         // MUST force through the DETECTOR, not just this tick's local: the free-cursor gate
         // reads t.detector.locked() below, and a local-only force left the transform view
         // pinned to the warped pointer (field regression: the list "did nothing" once the
         // zoom-in seeding was scoped behind warpLock - gameplay had been riding the seed).
-        bool lockAppFg = false;
-        if (!t.cfg.lockApps.empty()) {
-            RefreshFgCache(t, GetForegroundWindow());   // per-HWND cache: no OpenProcess every tick
-            lockAppFg = t.fgCacheLockApp;
-        }
-        const bool forcedLock = t.cfg.lockForce != 0 || lockAppFg;
+        const bool forcedLock = t.cfg.lockForce != 0 || t.cfg.appMouseLocked != 0;
         if (forcedLock && !locked) {
             t.detector.seedLock();
             locked = true;
@@ -1638,8 +1662,7 @@ static PanDelta ResolvePanDelta(TickState& t, bool inspect, double lvl, double d
             // under-reports output and would teach a too-low gain.
         // Also skip a pointer pinned against the clip bound: it cannot move, so the output
         // under-reports exactly like a confined clip (modest downward bias otherwise).
-        // Not during the shell-panel freeze: the pointer moves only by Wind then (review #284).
-        if (!clipConfined && !t.panelFreeze && (std::abs(rawDx) + std::abs(rawDy)) >= wind::GainLearner::kMinCounts &&
+        if (!clipConfined && (std::abs(rawDx) + std::abs(rawDy)) >= wind::GainLearner::kMinCounts &&
             !wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom)) {
                 const double dtMs_ = dt * 1000.0;
                 const double inC  = std::sqrt((double)rawDx * rawDx + (double)rawDy * rawDy);
@@ -1729,7 +1752,7 @@ static TickForeground ReadForegroundAndArmWall(TickState& t, double lvl) {
 // mapper to the real pointer, and the mapper step. The glide may move the pointer (cur follows).
 struct PointerMap { MapResult r; bool freeCursor, gameCursor; };
 static PointerMap MapPointer(TickState& t, bool inspect, double lvl, double dt, bool fsCover,
-                             POINT& cur, int curDx, int curDy, int dx, int dy, int rawDx, int rawDy) {
+                             POINT& cur, int curDx, int curDy, int dx, int dy) {
     // FREE CURSOR (issue #205) - native Magnifier's model, measured not assumed.
     //
     // tools/mag_formula_probe.ps1 + mag_trackmode_probe.ps1 drove the real Magnifier and read
@@ -1756,32 +1779,6 @@ static PointerMap MapPointer(TickState& t, bool inspect, double lvl, double dt, 
     //     integrates raw deltas instead (issue #3 / #158).
     const bool freeCursor = !inspect && !t.lockEff &&
                             dynamic_cast<TransformModel*>(t.model) != nullptr;
-    // SHELL INPUT PANEL, Wind session (#283, #492): while the emoji picker (or clipboard history,
-    // touch keyboard) is open, the real pointer replaces the sprite (the shell composes its panels
-    // above every window band; only the real pointer is drawn above them). A real pointer the hand
-    // moves between ticks drifts off the view by speed x tick x level (the wobble, 44 px at 10.7x),
-    // so it is FROZEN with a 1px clip and moved only by Wind, in the same tick and right next to the
-    // view write, from raw mickeys at the learned desktop gain (Inspect's replay). Hook-thread
-    // writes were tried and rejected (#284: hitches). Tracking and edge mode pause meanwhile.
-    // A native session needs none of this: DWM draws its pointer above the panels and keeps it
-    // centred, so the hand moves the pointer directly.
-    const auto* tmPanel = freeCursor ? dynamic_cast<TransformModel*>(t.model) : nullptr;
-    const bool panel = tmPanel && !tmPanel->nativeSession() && lvl > 1.0 && g_track.shellPanelOpen();
-    if (panel && !t.panelFreeze) {
-        GetClipCursor(&t.panelSavedClip);
-        t.panelX = cur.x; t.panelY = cur.y;
-        t.panelFreeze = true;
-    } else if (!panel && t.panelFreeze) {
-        EndPanelFreeze(t);                                          // this rig keeps a work-area clip
-    }
-    if (panel) {
-        const double inC = std::sqrt((double)rawDx * rawDx + (double)rawDy * rawDy);
-        const double g = t.gainLearner.gainFor(inC, dt * 1000.0);
-        t.panelX += rawDx * g * t.cfg.cursorSensitivity;
-        t.panelY += rawDy * g * t.cfg.cursorSensitivity;
-        t.panelX = (std::min)((std::max)(t.panelX, (double)t.mon.x), (double)(t.mon.x + t.mon.w - 1));
-        t.panelY = (std::min)((std::max)(t.panelY, (double)t.mon.y), (double)(t.mon.y + t.mon.h - 1));
-    }
     // PAN GLIDE (issue #430, src/cursor/pan_glide.h): a soft stop, a few screen px at most. The pointer
     // itself eases on and the view follows by DWM centring. curDx/curDy is this tick's HAND motion: during a
     // glide the previous tick ended with the baseline on Wind's own step, so any motion here is
@@ -1790,7 +1787,7 @@ static PointerMap MapPointer(TickState& t, bool inspect, double lvl, double dt, 
         const bool btn = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                            GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
         const bool glideOk = t.cfg.panGlideMaxPx > 0 && freeCursor && lvl > 1.001 && !fsCover &&
-                             !t.viewDetached && !t.fixedEff && !btn && !t.panelFreeze;   // fixedEff: this tick's
+                             !t.viewDetached && !t.fixedEff && !btn;   // fixedEff: this tick's
                              // anchor; viewDetached is still last tick's on the toggle tick (#512)
         if (t.glide.active && (!glideOk || curDx != 0 || curDy != 0)) wind::PanGlideCancel(t.glide);
         if (!t.glide.active)
@@ -1828,10 +1825,7 @@ static PointerMap MapPointer(TickState& t, bool inspect, double lvl, double dt, 
                   gameCursor ? "on" : "off", gameLagMs, lvl);
         t.gameCursor = gameCursor;
     }
-    if (panel) {
-        t.ptrHist.clear();
-        t.mapper.reset(t.panelX - t.mon.x, t.panelY - t.mon.y);
-    } else if (freeCursor) {
+    if (freeCursor) {
         POINT cp;
         if (GetCursorPos(&cp)) {
             LARGE_INTEGER qc; QueryPerformanceCounter(&qc);
@@ -1857,7 +1851,7 @@ static void StepTracking(TickState& t, double lvl, bool inspect, bool fsCover, b
     // fsCover (read once above, see the "Foreground facts for this tick" comment) is the
     // borderless-fullscreen-game tell; reused here rather than a second ForegroundCoversMonitor
     // call (it is also what fsGame below aliases).
-    const bool trackEnabled = lvl > 1.001 && !inspect && !t.lockEff && !fsCover && !t.panelFreeze &&
+    const bool trackEnabled = lvl > 1.001 && !inspect && !t.lockEff && !fsCover &&
                               !t.fixedEff &&   // an anchored view ignores caret and focus (#512)
                               (t.cfg.trackCaret != 0 || t.cfg.trackFocus != 0);
     { wind::SpanScope span_(wind::kSpanTrack); g_track.setActive(trackEnabled, t.cfg.trackCaret != 0, t.cfg.trackFocus != 0, t.cfg.trackJava != 0, t.cfg.trackLog != 0); }
@@ -1873,7 +1867,7 @@ static void StepTracking(TickState& t, double lvl, bool inspect, bool fsCover, b
     }
     // Keyboard panning (#287): only presses the hook swallowed count (a key that went to the app
     // at 1x never pans after a zoom-in mid-press); without the hook, the polled combo.
-    const bool panEnabled = panArmed && !t.panelFreeze;   // a shell panel freeze owns the view (#492)
+    const bool panEnabled = panArmed;
     double panDx = 0, panDy = 0;
     if (panEnabled) {
         const bool kb = g_input.kbHookActive();
@@ -1991,14 +1985,13 @@ static void StepTracking(TickState& t, double lvl, bool inspect, bool fsCover, b
             wind::FixedViewCentre(lvl, t.mon.w, t.mon.h, wallNeeded ? kMaxSafeTxMagnitude / lvl : -1.0,
                                   t.viewCx, t.viewCy);
             t.viewVx = 0; t.viewVy = 0;
-            // A Wind-session shell panel freeze moves the real pointer itself (#492): report that one.
-            const double ptrX = (t.panelFreeze ? t.panelX : (double)cur.x) - t.mon.x;
-            const double ptrY = (t.panelFreeze ? t.panelY : (double)cur.y) - t.mon.y;
+            const double ptrX = (double)cur.x - t.mon.x;
+            const double ptrY = (double)cur.y - t.mon.y;
             r = wind::DetachedMap(t.viewCx, t.viewCy, ptrX, ptrY, lvl, t.mon.w, t.mon.h);
             t.mapper.reset(t.viewCx, t.viewCy);
             t.lastSetVirtual = cur;
             t.viewDetached = true;
-        } else if (t.cfg.mouseAlign == 1 && lvl > 1.001 && !inspect && !t.lockEff && !t.panelFreeze) {
+        } else if (t.cfg.mouseAlign == 1 && lvl > 1.001 && !inspect && !t.lockEff) {
             // MOUSE EDGE MODE (issue #276 phase 2): the pointer roams freely inside the view and
             // the view moves only when it reaches the margin band, just far enough. No weld:
             // the pointer is real, so clicks are native. Mouselook (locked) and Inspect keep the
@@ -2283,7 +2276,7 @@ static PresentExtras BuildPresentExtras(TickState& t, double lvl, double dt, boo
                         t.zoom.hasTarget();
     }
     if (quiesceHold) ex.suppressCursorSync = true;
-    ex.realPointer = t.panelFreeze;   // #492: the weld moves the frozen real pointer with the view
+    ex.shellPanel = g_track.shellPanelOpen();   // the sprite must be in band 2 then (#645)
     // Native cursor (issue #369): DWM may own the pan only where the view is a pure function of
     // the pointer.
     {
@@ -2575,7 +2568,6 @@ static void UpdateCursorBaseline(TickState& t, bool inspect, bool doPresent, boo
 
 // Session exit (active -> idle): tear the overlay down, restore the cursor and leave Inspect.
 static void TeardownSession(TickState& t) {
-    EndPanelFreeze(t);                            // #283: never leave the pointer pinned (review #284)
     // The caret/focus watcher is switched off only from the zoomed view block; a zoom-out that
     // snaps straight to 1.0 skipped it and left the watcher polling at 1x (#71).
     { wind::SpanScope span_(wind::kSpanTrack); g_track.setActive(false, t.cfg.trackCaret != 0, t.cfg.trackFocus != 0, t.cfg.trackJava != 0, t.cfg.trackLog != 0); }
@@ -2672,7 +2664,7 @@ static void RunActiveTick(TickState& t, double lvl, double dt, bool zoomed, bool
     const HWND fgTick = tf.fgTick;
     const bool fsCover = tf.fsCover, fgBorderless = tf.fgBorderless;
     const bool wallNeeded = tf.wallNeeded, liftIfTransform = tf.liftIfTransform;
-    const PointerMap pm = MapPointer(t, inspect, lvl, dt, fsCover, cur, curDx, curDy, dx, dy, rawDx, rawDy);
+    const PointerMap pm = MapPointer(t, inspect, lvl, dt, fsCover, cur, curDx, curDy, dx, dy);
     const bool freeCursor = pm.freeCursor, gameCursor = pm.gameCursor;
     MapResult r = pm.r;
     StepTracking(t, lvl, inspect, fsCover, panArmed, kbHook, dt, wallNeeded, cur, curDx, curDy, r);
@@ -2801,6 +2793,7 @@ static void RunTick(TickState& t) {
     const bool woke = clk.woke;
 
     PollConfigReload(t, rawDt);
+    ApplyActions(t);
 
     WatchForegroundAndKbHook(t);
     const TickInput in = ResolveInputAndZoom(t, dt);
@@ -2955,7 +2948,7 @@ static void HandleRawKeyboard(const RAWKEYBOARD& kb, uint32_t msgTime) {
     if ((kb.Flags & RI_KEY_BREAK) && kb.VKey > 0 && kb.VKey < 256)
         g_input.rawKeyUp(static_cast<int>(kb.VKey), msgTime);
     // Key activity (down and up) feeds only tracking's key clock (#289), never held state. Raw Input
-    // keeps arriving while the hook is suspended (fullscreen game, noSwallowApps), so
+    // keeps arriving while the hook is suspended (fullscreen game, appShareKeys), so
     // the clock stays true there instead of the gate switching off (review #289).
     if (kb.VKey > 0 && kb.VKey < 256 && kb.VKey != wind::kMaskVk)   // Wind's own mask key is not a user key
         g_input.noteAnyKeyDown(GetTickCount64());   // downs and ups, like the hook
@@ -3167,24 +3160,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // Resolve magnifier.ini's runtime path (exe-dir if writable, else %LOCALAPPDATA%\Wind\). Same
     // resolution is used by WindConfig.exe so both processes always touch the same file.
     std::wstring iniPath = wind::ResolveIniPath();
-    // Profiles (spec 2026-08-12): first launch after the update seeds profiles\Default.ini from the
-    // user's current settings, so existing installs get a "Default" profile with zero user action.
-    EnsureProfilesSeeded(iniPath);
-    // One-time ini migrations: the old zoomWheelMods key becomes wheel up/down zoom binds (#318), and
-    // Warmth moves to its doubled scale (MigrateWarmScale, 2026-11-21).
     {
-        const wind::IniMigrationResult mig = wind::MigrateIniFiles(iniPath);
-        if (mig.rewritten) wind::Log(wind::LogLevel::Info, "config", "migrated %d ini file(s) (wheel binds, warmth scale, tray menu into profiles)", mig.rewritten);
-        if (mig.blocked) wind::Log(wind::LogLevel::Warn, "config", "zoomWheelMods kept in %d file(s): both zoom slots of a direction are full", mig.blocked);
-    }
-    // Settings session (#303): unsaved changes do not survive a start, unless Wind restarted itself.
-    {
-        bool keep = GetFileAttributesW(wind::SessionKeepPath().c_str()) != INVALID_FILE_ATTRIBUTES;
-        std::string before = wind::ReadTextFile(iniPath);
-        wind::ResetSessionToProfile(iniPath);
-        if (keep) wind::Log(wind::LogLevel::Info, "session", "kept unsaved settings across a self-triggered restart");
-        else if (wind::ReadTextFile(iniPath) != before)
-            wind::Log(wind::LogLevel::Info, "session", "unsaved settings and screen colour reset at start");
+        const wind::IniStartResult r = wind::PrepareIniAtStart(iniPath);
+        if (r.migrated) wind::Log(wind::LogLevel::Info, "config", "migrated the settings file");
+        if (r.wheelBlocked) wind::Log(wind::LogLevel::Warn, "config", "zoomWheelMods kept: both zoom slots of a direction are full");
+        if (r.kept) wind::Log(wind::LogLevel::Info, "session", "kept the screen colour across a self-triggered restart");
+        else if (r.colourReset) wind::Log(wind::LogLevel::Info, "session", "screen colour reset at start");
     }
     // Seed the reload mtime and fingerprint from the text the config is loaded from, not from a
     // later read: a write landing after this point then differs from the seed and is applied.
@@ -3195,7 +3176,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // Issue #242: the high-res/MPO option is atomic at restart - while an MPO restart is pending
     // (registry != boot) the BOOT state's look holds in both directions, and crisp never runs on
     // an MPO-enabled boot (the 16-bit TDR combo). The ini keeps the user's intent. Mirrored at
-    // the hot-reload site in RunTick, which also covers profile switches and hand edits.
+    // the hot-reload site in RunTick, which also covers hand edits.
     if (int eff = EffectiveSamplingMode(cfg.txSamplingMode, g_mpoDisabled,
                                         wind::MpoDisabledInRegistry(), cfg.tdrTest,
                                         cfg.mpoNearestGuard != 0);
@@ -3459,7 +3440,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // Seed the UI-only-change fingerprint from the ini the config was loaded from, or the first
     // settings write after launch always reloads (empty fingerprint = "unknown") - the first theme
     // flip of a session still collapsed the zoom (field report on the StripUiOnlyKeys fix).
-    ts.lastCoreIni = iniCoreAtLoad;
+    TakeIniText(ts, iniCoreAtLoad);
+    ts.rulesDirty = false;   // cfg already holds this text; the first tick adds the rules that apply
     // Watch the directory holding the ini so config hot-reload doesn't stat magnifier.ini every
     // second on the render thread (see RunTick). LAST_WRITE catches in-place saves; FILE_NAME
     // catches write-temp-then-rename saves. nullptr/INVALID on failure -> RunTick falls back to

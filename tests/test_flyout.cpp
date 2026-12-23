@@ -39,7 +39,7 @@ TEST_CASE("dismissal: a slow click (button held past the quick guard) must not r
 // ---------------------------------------------------------------- layout
 
 TEST_CASE("layout: performance + 2 sliders + toggles") {
-    const Geometry g = ComputeGeometry(true, 2, 3, 40);
+    const Geometry g = ComputeGeometry(true, 2, 3);
     CHECK(g.height == 288);
     CHECK(g.hasHead);
     CHECK(g.head.h() == kHeadH);
@@ -57,39 +57,32 @@ TEST_CASE("layout: performance + 2 sliders + toggles") {
 }
 
 TEST_CASE("layout: each section is dropped when empty") {
-    const Geometry noPerf = ComputeGeometry(false, 2, 3, 40);
+    const Geometry noPerf = ComputeGeometry(false, 2, 3);
     CHECK_FALSE(noPerf.hasHead);
     CHECK(noPerf.hair.size() == 1);
     CHECK(noPerf.height == 288 - kHeadH - 1);
 
-    const Geometry onlyBar = ComputeGeometry(false, 0, 0, 40);
+    const Geometry onlyBar = ComputeGeometry(false, 0, 0);
     CHECK_FALSE(onlyBar.hasQs);
     CHECK(onlyBar.hair.empty());
     CHECK(onlyBar.height == 1 + kBarH + kBottomPad + 1);
 
-    const Geometry onlyToggles = ComputeGeometry(false, 0, 2, 40);
+    const Geometry onlyToggles = ComputeGeometry(false, 0, 2);
     CHECK(onlyToggles.sliderRow.empty());
     CHECK(onlyToggles.seg.size() == 2);
     CHECK(onlyToggles.height == 1 + (kQsPadY + kCtlTop + kSegH + kQsPadBottom) + 1 + kBarH + kBottomPad + 1);
 
-    const Geometry fourSliders = ComputeGeometry(true, 4, 3, 40);
+    const Geometry fourSliders = ComputeGeometry(true, 4, 3);
     CHECK(fourSliders.height == 288 + 2 * kRowH);
 }
 
-TEST_CASE("layout: a long profile name never runs into the Settings button") {
-    const Geometry g = ComputeGeometry(true, 2, 3, 500);
-    CHECK(g.profileBtn.r <= g.settingsBtn.l - 4);
-    CHECK(g.profileBtn.l == 13);
-}
-
 TEST_CASE("hit test: toggle segments, slider rows, buttons and the gaps between them") {
-    const Geometry g = ComputeGeometry(true, 2, 3, 40);
+    const Geometry g = ComputeGeometry(true, 2, 3);
     CHECK(HitTest(g, g.seg[1].l + 5, g.seg[1].t + 5) == Hit{ HitKind::Toggle, 1 });
     CHECK(HitTest(g, g.seg[0].r, g.seg[0].t + 5).kind == HitKind::None);         // the 1 px separator
     CHECK(HitTest(g, 100, g.sliderRow[1].t + 20) == Hit{ HitKind::Slider, 1 });
     CHECK(HitTest(g, g.quitBtn.l + 2, g.quitBtn.t + 2) == Hit{ HitKind::Quit, 0 });
     CHECK(HitTest(g, g.settingsBtn.l + 2, g.settingsBtn.t + 2) == Hit{ HitKind::Settings, 0 });
-    CHECK(HitTest(g, g.profileBtn.l + 2, g.profileBtn.t + 2) == Hit{ HitKind::Profile, 0 });
     CHECK(HitTest(g, 100, 10).kind == HitKind::None);                            // the header
     CHECK(HitTest(g, -5, -5).kind == HitKind::None);
 }
@@ -137,7 +130,6 @@ TEST_CASE("every eligible slider and toggle has a spec and an icon") {
         REQUIRE(t != nullptr);
         CHECK(IconPath(t->icon) != nullptr);
     }
-    CHECK(IconPath("profile") != nullptr);
     CHECK(IconPath("settings") != nullptr);
     CHECK(IconPath("quit") != nullptr);
 }
@@ -168,7 +160,7 @@ TEST_CASE("view: only enabled, known items appear, in layout order") {
     l.sliders.push_back({ "notASlider", true });          // a stale key slipped past the parser
     l.toggles = { { "trackCaret", true }, { "trackFocus", false }, { "keepEdges", true } };
     const TrayStatus st;
-    const View v = BuildView(ini, l, st, nullptr, 0, L"Work");
+    const View v = BuildView(ini, l, st, nullptr, 0);
     REQUIRE(v.sliders.size() == 2);
     CHECK(v.sliders[0].key == "colorWarmPct");
     CHECK(v.sliders[0].text == L"40%");
@@ -179,7 +171,6 @@ TEST_CASE("view: only enabled, known items appear, in layout order") {
     CHECK(v.toggles[0].on);
     CHECK(v.toggles[1].key == "keepEdges");
     CHECK(v.toggles[1].on);                               // no align keys = centred = Keep cursor centred ON
-    CHECK(v.profile == L"Work");
     CHECK(v.perf);                                        // no trayPerf key: shown by default (#329)
 }
 
@@ -187,8 +178,8 @@ TEST_CASE("view: a legacy uiTheme=light ini changes nothing, the flyout is alway
     IniValues plain{ { "colorWarmPct", "40" }, { "trackCaret", "1" } };
     IniValues legacy = plain;
     legacy["uiTheme"] = "light";
-    const View a = BuildView(plain, ParseTrayLayout(plain), TrayStatus{}, nullptr, 0, L"Default");
-    const View b = BuildView(legacy, ParseTrayLayout(legacy), TrayStatus{}, nullptr, 0, L"Default");
+    const View a = BuildView(plain, ParseTrayLayout(plain), TrayStatus{}, nullptr, 0);
+    const View b = BuildView(legacy, ParseTrayLayout(legacy), TrayStatus{}, nullptr, 0);
     CHECK(a.palette == b.palette);
     CHECK(a.sliders.size() == b.sliders.size());
     CHECK(a.toggles.size() == b.toggles.size());
@@ -197,9 +188,8 @@ TEST_CASE("view: a legacy uiTheme=light ini changes nothing, the flyout is alway
 
 TEST_CASE("view: more than four enabled sliders in a hand-edited ini show only four") {
     IniValues ini{ { "traySliders", "colorWarmPct,colorDimPct,maxLevel,zoomInSpeed,zoomOutSpeed,panSpeed" } };
-    const View v = BuildView(ini, ParseTrayLayout(ini), TrayStatus{}, nullptr, 0, L"");
+    const View v = BuildView(ini, ParseTrayLayout(ini), TrayStatus{}, nullptr, 0);
     CHECK(v.sliders.size() == 4);
-    CHECK(v.profile == L"Default");
 }
 
 TEST_CASE("view: performance readout from the shared status") {
@@ -207,7 +197,7 @@ TEST_CASE("view: performance readout from the shared status") {
     float ticks[64];
     for (int i = 0; i < 64; ++i) ticks[i] = 6.94f;
     IniValues ini{ { "trayPerf", "1" } };
-    const View v = BuildView(ini, ParseTrayLayout(ini), st, ticks, 64, L"Default");
+    const View v = BuildView(ini, ParseTrayLayout(ini), st, ticks, 64);
     REQUIRE(v.perf);
     CHECK(v.p.zoomed);
     CHECK(v.p.zoom == L"7.4x");
@@ -219,7 +209,7 @@ TEST_CASE("view: performance readout from the shared status") {
 
 TEST_CASE("view: idle with no samples shows Idle and a dash") {
     IniValues ini{ { "trayPerf", "1" } };
-    const View v = BuildView(ini, ParseTrayLayout(ini), TrayStatus{}, nullptr, 0, L"Default");
+    const View v = BuildView(ini, ParseTrayLayout(ini), TrayStatus{}, nullptr, 0);
     CHECK_FALSE(v.p.zoomed);
     CHECK(v.p.zoom == L"Idle");
     CHECK_FALSE(v.p.haveFps);

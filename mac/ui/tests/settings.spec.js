@@ -238,8 +238,8 @@ test('hotkeys rows show the Mac binds as boxes with glyphs', async ({ page }) =>
   await expect(row(page, 'wheelZoomMods').locator('.kchg .kc')).toHaveText(['⌃+Scroll']);
   await expect(row(page, '__pan').locator('.kchg .kc')).toContainText('Arrow keys');
   await expect(row(page, 'hideCursor').getByRole('button', { name: 'Set Hide pointer key' })).toBeVisible();
-  // No on/off switches on the Hotkeys page.
-  await expect(page.locator('main').getByRole('switch')).toHaveCount(0);
+  // On/off switches only on the four Extra keys rows (Windows' extra-key switches).
+  await expect(page.locator('main').getByRole('switch')).toHaveCount(4);
 });
 
 // ---- select list and slider keys (owner 2026-11-01) ---------------------------------------------------
@@ -325,7 +325,10 @@ test('the About card sits centred under the banner, not against it', async ({ pa
   await open(page);
   await go(page, 'about');
   const main = await page.locator('main.main').boundingBox();
-  const card = await page.locator('.page > .card').boundingBox();
+  // The About card and the Updates card under it sit centred together (as Windows).
+  const first = await page.locator('.page > .card').first().boundingBox();
+  const last = await page.locator('.page > .card').last().boundingBox();
+  const card = { y: first.y, height: last.y + last.height - first.y };
   const banner = await page.locator('.page > *').first().boundingBox();
   const above = card.y - (banner.y + banner.height);
   const below = main.y + main.height - 48 - (card.y + card.height);

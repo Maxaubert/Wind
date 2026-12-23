@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Max Aubert. All rights reserved.
 // Proprietary source-available software; see LICENSE. SPDX-License-Identifier: LicenseRef-Wind-Proprietary
 #pragma once
-// Which top-level windows are shell surfaces composed ABOVE every window band Wind can create
-// (#283, #492, #569). While one shows, the sprite cursor of a Wind session goes under it, so the
-// session shows the real pointer instead. Pure: no <windows.h>, tested in tests/test_shell_panel.cpp.
+// Which top-level windows are shell surfaces composed above band 16 (#283, #492, #569). While one
+// shows, the sprite cursor of a Wind session uses its band-2 window (#645; until then the session
+// switched to the real pointer, frozen by a 1 px clip). Pure: no <windows.h>, tested in tests/test_shell_panel.cpp.
 //
 // Measured with a WinEvent probe (GetWindowBand, DWMWA_CLOAKED):
 //   - Input panels (emoji Win+., clipboard Win+V, touch keyboard), 2026-09-29: TextInputHost.exe's
