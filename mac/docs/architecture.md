@@ -700,6 +700,29 @@ when it never settles), so the view follows where the cursor settles. The view-o
   WINDTEST title.
 - `screencapture` captures the desktop before the zoom, so screenshots never show the zoomed view.
 
+## Health log (`Health.swift`, 0.11.2, 2026-12-23)
+
+Some bugs cannot be made to happen on purpose (the small dot beside the pointer, #661). Wind keeps
+`~/Library/Logs/Wind/health.log` (test builds: `.../Wind/test/`) across launches, one `<time> <kind> key=value`
+line per event, rolled to `health.1.log` at 4 MB; wind.log starts fresh each launch and keeps five, too few
+for days of use. The owner says "I used the Mac for a few days"; `scripts/health_audit.py` reads it.
+
+- **leak**: a sampler thread (10 Hz, only while `SkyLight.forceHidden`, not during screenshot mode or a ClearCursor
+  stall) reads whether the real cursor is shown and not Wind's transparent one. Three samples in a row (0.2 s)
+  start a leak with engine, image size, front app, ClearCursor and DrawZoom state and small windows near the
+  pointer; the end gives its length. One sample is a blip (counted in the hourly summary). Over 10 starts a
+  minute only counts (`leak-flapping`), so a flicker cannot push days of history out.
+- **guard**: the crash guard writes `wind-gone` after its recovery; with no `quit` before it, the audit calls it
+  a crash (`hang` before it: Wind quit itself, main thread stuck 3 s with the overlay up).
+- **lockup** (with `drawnCursorShown`, `screenLocked`: MB25), **engine-fail**, **capture**, **display**,
+  **stall** (a tick of 250 ms or more, not after display sleep), **clear-stall**, hourly **summary**.
+- **launch** has `scoreboard=`: 0 means the cursor page lookup failed (27.2.1 changed the prologue it checks,
+  0.11.1), and then the re-hide after macOS shows the cursor does not run.
+
+`scripts/health_truth.py` makes real leaks (`leaktest on|off|glimpse <ms>`, test builds) and checks each event
+against `tools/sckcap` (two ScreenCaptureKit streams with and without the cursor, paired by frame: calibrated
+93/93 at 1x, 0/61 zoomed).
+
 ## Saturation (`satPct`, #599, 2026-11-22; built without an on-screen run)
 
 Windows applies saturation first in its colour matrix (each channel toward or away from the Rec.709 luma), then

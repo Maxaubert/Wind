@@ -3,6 +3,13 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version.
 
+## 0.11.2
+
+- New: Wind keeps a health log (`~/Library/Logs/Wind/health.log`) across restarts, so problems that are hard to make
+  happen on purpose can be found later: the real pointer showing next to Wind's own for a fifth of a second or more,
+  crashes, Render or Backdrop giving up, the lock screen, and long freezes. `scripts/health_audit.py` reads it and
+  lists what happened. The log stays on this Mac and is never sent anywhere.
+
 ## 0.11.1
 
 - Fixed: on macOS 27.2.1 the real, small pointer could stay on screen next to Wind's own cursor (Transform with Wind's

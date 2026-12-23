@@ -206,7 +206,16 @@ enum SkyLight {
     /// While Wind itself wants the cursor hidden (Inspect, caret tracking, the hide-cursor bind) it is
     /// hidden in render too: nobody points then, and Inspect's crosshair, which moves by how far the
     /// frozen pointer got each tick, moved 20-30% too far with the cursor shown (e2e_draw).
+    #if WIND_TEST_CHANNEL
+    /// Test builds (`leaktest on` on macOS's zoom with Wind's cursor): the per-frame re-hide is off and the real
+    /// cursor is shown once, a real leak for the health sampler (scripts/health_truth.py).
+    nonisolated(unsafe) static var testNoRehide = false
+    #endif
+
     static func hideRealCursor(clear: Bool) {
+        #if WIND_TEST_CHANNEL
+        if testNoRehide && !clear { return }
+        #endif
         if clear && !wantHidden {
             realHide(false)                             // no hide count of Wind's own underneath
         } else {
