@@ -3,6 +3,24 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version.
 
+## 0.11.1
+
+- Fixed: on macOS 27.2.1 the real, small pointer could stay on screen next to Wind's own cursor (Transform with Wind's
+  cursor) after macOS showed it, for example at an app switch or over the Dock. Wind's check for that no longer worked
+  on this macOS version; it works again, and Wind now says in its log if it ever stops working.
+- Fixed: on macOS 27, Render handed the zoom to macOS at every zoom-in and Wind's own cursor gave way to the real one,
+  because of an invisible system window over the whole screen. Wind ignores that window now.
+- Fixed: Wind could quit when a text field reported a caret past the end of its text.
+- Fixed: with the Render engine, the zoomed view could stay blank after a display was added, removed or rearranged.
+  Wind now tries again and switches engines if no picture arrives. Backdrop stays visible meanwhile.
+- Fixed: after a capture stopped and restarted a few times over a long session, Wind gave up on Render too soon.
+- Fixed: if the settings page crashed while you were setting a key, Wind's keys could stay off until a restart.
+- Fixed: in the menu bar list, a press released outside the list could leave a row stuck mid-drag.
+- When macOS briefly cannot report which pointer is showing, Wind now hides the real pointer again right away
+  instead of waiting, so it cannot appear next to Wind's own.
+- Faster: settings load about 20 times faster, zooming on Render and Backdrop skips a wait on every frame, and Wind
+  checks a missing Input Monitoring permission less often.
+
 ## 0.11.0
 
 - New: Wind updates itself. Download in the update panel fetches the new version with a progress bar, checks that it is

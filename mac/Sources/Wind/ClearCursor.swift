@@ -64,6 +64,7 @@ final class ClearCursor: @unchecked Sendable {
     private var stalled = false
     private var resetCount = 0              // transparent sets after another process's set (tests)
     private var foreignCount = 0
+    private var nilReads = 0                // the current cursor could not be read (MB32): treated as foreign
     private var ownCount = 0                // Wind's own windows' cursor sets turned transparent at the source (tests)
     private var beatTimer: Timer?
     /// Wind's transparent cursor. Its size and hotspot are its signature: a read of the system cursor
@@ -73,7 +74,7 @@ final class ClearCursor: @unchecked Sendable {
     private let clear = NSCursor(image: NSImage(size: ClearCursor.clearSize, flipped: false) { _ in true }, hotSpot: ClearCursor.clearHot)
 
     /// Seed changes seen and transparent re-sets so far (tests).
-    var counts: [Int] { lock.lock(); defer { lock.unlock() }; return [foreignCount, resetCount, ownCount] }
+    var counts: [Int] { lock.lock(); defer { lock.unlock() }; return [foreignCount, resetCount, ownCount, nilReads] }
 
     /// True while the real cursor is shown transparent.
     var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
@@ -289,7 +290,8 @@ final class ClearCursor: @unchecked Sendable {
             // hover change (owner 2026-11-05, a file label in a browser; faster looks changed nothing).
             let flash = ClearCursor.hideFirst && !hidden && !wasStalled && quickHide(session: s)
             defer { if flash { quickShow() } }
-            if let c = NSCursor.currentSystem, !isClear(c) {
+            let current = NSCursor.currentSystem
+            if let c = current, !isClear(c) {
                 guard setClear(session: s) else { return }   // first: the app's cursor is on screen until then
                 let key = c.image.tiffRepresentation    // pixels: same size and hotspot can be another cursor
                 lock.lock()
@@ -302,12 +304,18 @@ final class ClearCursor: @unchecked Sendable {
                 }
                 lock.unlock()
                 continue
-            } else if !wasStalled {
+            } else if current != nil && !wasStalled {
                 lock.lock(); ours = seed; lock.unlock()   // it is Wind's own transparent cursor
                 continue
             }
+            // Unreadable (nil): taking it as Wind's own left an app's cursor visible beside the drawn one until
+            // the next set (MB32, a candidate for the small dot). Set the transparent one again instead.
+            if current == nil { lock.lock(); nilReads += 1; lock.unlock() }
             guard setClear(session: s) else { return }
-            lock.lock(); resetCount += 1; last = ours; lock.unlock()
+            // setClear's own read-back was nil too (ours 0): take the seed of that set as Wind's, or every poll
+            // would see it as an app's and set again, 4000 times a second while reads stay nil.
+            let after = current == nil ? SkyLight.cursorSeed : 0
+            lock.lock(); resetCount += 1; if current == nil && ours == 0 && session == s { ours = after }; last = ours; lock.unlock()
         }
     }
 }

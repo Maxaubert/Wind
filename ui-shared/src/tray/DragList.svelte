@@ -77,7 +77,10 @@
   }
   function onPointerMove(e) {
     const d = drag;
-    if (!d || e.pointerId !== d.id) return;
+    if (!d || e.pointerId !== d.id || d.finishing) return;   // released: settling, the drop stands
+    // The press was released outside the list (its pointerup never reached it): no button, no drag.
+    // A pending drag left behind lifted a row on the next hover and reordered on the next click (MB92).
+    if (e.buttons === 0) { finish(true); return; }
     d.lastY = e.clientY;
     if (!d.active) {
       if (Math.abs(e.clientY - d.startY) < 4) return;
@@ -91,9 +94,10 @@
   }
   function finish(cancel) {
     const s = drag;
-    if (!s) return;
+    if (!s || s.finishing) return;
     cancelAnimationFrame(s.raf);
     if (!s.active) { drag = null; return; }
+    s.finishing = true;
     justDragged = true; setTimeout(() => { justDragged = false; }, 0);
     if (cancel) s.target = s.idx;
     s.row.classList.add('settling');

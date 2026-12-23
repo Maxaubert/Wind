@@ -94,7 +94,9 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var stream: SCStream?
     private var generation = 0                       // frames from older streams are dropped
     private var starting = false
+    private var startGen = 0                         // the start in flight: an older one must not clear `starting`
     private var restarts = 0
+    private var lastStopAt: CFTimeInterval = 0
     private(set) var visible = false {
         didSet { Saturation.shared.covered = visible && DrawZoom.backdrop }   // the backdrop filters itself
     }
@@ -357,6 +359,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         for w in list {
             if (w[kCGWindowOwnerPID as String] as? Int32) == me && (w[kCGWindowLayer as String] as? Int) == overlayLevel { return out }
             let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
+            if DrawZoom.isMenuBarHost(owner: w[kCGWindowOwnerName as String] as? String ?? "", bounds: b) { continue }
             if (b["Width"] ?? 0) > 60 && (b["Height"] ?? 0) > 40 { out.append(w[kCGWindowOwnerName as String] as? String ?? "?") }
         }
         return []                                       // the overlay is not on screen
@@ -418,6 +421,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
             let big = (b["Width"] ?? 0) > 60 && (b["Height"] ?? 0) > 40
             if alpha < 0.05 || !big || owner == "Window Server" { continue }   // the recording indicator is 28x28
+            if DrawZoom.isMenuBarHost(owner: owner, bounds: b) { continue }
             if ignore.contains(owner) { continue }
             let id = w[kCGWindowNumber as String] as? Int ?? 0
             if lockOwners.contains(owner) {
@@ -436,6 +440,14 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             if aboveOverlay && (!overlayShown ? !abovePrompts && layer >= NSWindow.Level.screenSaver.rawValue : true) { return (id, true, false) }
         }
         return nil
+    }
+
+    /// macOS 27's MenuBarAgent keeps a transparent window over the whole screen above Wind's overlay and cursor
+    /// (layer 26; only a pill at the notch shows: 2026-12-23, 27.2.1). Not a prompt: taken for one, Render handed
+    /// over at every zoom-in and Wind's cursor on macOS's zoom gave way to the real one.
+    static func isMenuBarHost(owner: String, bounds b: [String: Double]) -> Bool {
+        guard owner == "MenuBarAgent", let s = NSScreen.screens.first?.frame else { return false }
+        return (b["Width"] ?? 0) >= s.width * 0.9 && (b["Height"] ?? 0) >= s.height * 0.9
     }
 
     /// "owner, layer, size" of a window for the log.
@@ -611,6 +623,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     private func stopStream() {
         generation += 1
+        starting = false                             // a start in flight is dropped (its generation is old); a new one may begin (MB22)
         latest = nil; latestBuffer = nil; captureStale = false
         capLock.lock(); capPrev = nil; capLock.unlock()
         inFlight = nil; encodedView = nil
@@ -842,9 +855,24 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         w.setFrame(screen.frame, display: false)
         w.contentView?.frame = CGRect(origin: .zero, size: screen.frame.size)
         stopStream()
-        if visible { haveFrame = false; w.alphaValue = 0; startStream() }
+        if visible && !DrawZoom.backdrop {
+            haveFrame = false; w.alphaValue = 0
+            // Under the lock screen (Handover off) the capture gets no frames: setLockUp(false) starts it after,
+            // as for a stopped stream; a fail-over meanwhile turned Render off until Wind restarted.
+            if !lockUp {
+                startStream()
+                // As at zoom-in: no picture soon means macOS's zoom takes over, never a blank overlay (MB22).
+                let gen = generation
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, self.visible, !self.lockUp, !self.haveFrame, self.generation == gen else { return }
+                    self.fail("no captured frame after a display change")
+                }
+            }
+        }
+        // Backdrop has no capture: it stays shown at the new size (alpha 0 with no stream to bring it back
+        // left a blank screen with no pointer until zoom-out).
         layout()
-        Log.info("draw engine: display changed, recapturing")
+        Log.info("draw engine: display changed, \(DrawZoom.backdrop ? "backdrop resized" : "recapturing")")
     }
 
     private func startStream() {
@@ -854,6 +882,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         let left = Set([windowID] + Saturation.shared.windowIDs)   // Saturation's windows: the overlay filters itself
         generation += 1
         let gen = generation
+        startGen = gen
         Task {
             do {
                 #if WIND_TEST_CHANNEL
@@ -878,7 +907,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "wind.draw.capture", qos: .userInteractive))
                 try await s.startCapture()
                 await MainActor.run {
-                    self.starting = false
+                    if self.startGen == gen { self.starting = false }
                     if self.generation == gen && (self.visible || self.idleStop != nil) {
                         self.stream = s
                         if left != Set([windowID] + Saturation.shared.windowIDs) { self.updateCaptureExclusions() }   // changed meanwhile
@@ -887,7 +916,8 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 Log.info("draw engine: capturing \(cfg.width)x\(cfg.height), overlay excluded (\(own.count) window)")
             } catch {
                 await MainActor.run {
-                    self.starting = false
+                    if self.startGen == gen { self.starting = false }
+                    guard self.generation == gen else { return }   // an old start failing says nothing about the new one
                     self.fail("capture failed: \(error.localizedDescription) (Screen Recording permission?)")
                 }
             }
@@ -976,6 +1006,10 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             Log.error("draw engine: capture stopped: \(error.localizedDescription)")
             self.stopStream()
             guard self.visible, !self.lockUp else { return }    // setLockUp restarts it after the lock screen
+            // "Keeps stopping" means stops close together, not three over a whole day (MB23).
+            let now = CACurrentMediaTime()
+            if now - self.lastStopAt > 30 { self.restarts = 0 }
+            self.lastStopAt = now
             self.restarts += 1
             if self.restarts > 2 { self.fail("capture keeps stopping"); return }
             self.haveFrame = false
