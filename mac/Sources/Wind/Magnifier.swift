@@ -217,6 +217,7 @@ final class Magnifier {
         }
         if SkyLight.isZoomed { SkyLight.reset() }
         guard installTap() else { return false }
+        windCursor.onShape = { [weak self] in self?.wake() }   // a shape read off the main thread is drawn at once
         coverTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in Stall.time("cover") { self?.checkCursorCover() } }
         // Wind's own cursor moves to match each view write just before it (carries and level writes
         // come before the frame's last write; a cursor moved only once per frame showed a frame of
@@ -263,6 +264,7 @@ final class Magnifier {
     func stop() {
         link?.invalidate(); link = nil
         if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
+        if let m = motionTap { CGEvent.tapEnable(tap: m, enable: false); motionOn = false }
         endInspect()
         shot.cancel("stop"); shotPanel.show(nil, level: 1)
         PointerTakeover.shared.watch(false)
@@ -285,9 +287,12 @@ final class Magnifier {
     private func installTap() -> Bool {
         var mask: CGEventMask = 0
         for t: CGEventType in [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .rightMouseDown,
-                               .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved, .leftMouseDragged,
-                               .rightMouseDragged, .otherMouseDragged, .scrollWheel] {
+                               .rightMouseUp, .otherMouseDown, .otherMouseUp, .scrollWheel] {
             mask |= CGEventMask(1) << t.rawValue
+        }
+        var motionMask: CGEventMask = 0
+        for t: CGEventType in [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged] {
+            motionMask |= CGEventMask(1) << t.rawValue
         }
         let ref = Unmanaged.passUnretained(self).toOpaque()
         let cb: CGEventTapCallBack = { _, type, event, refcon in
@@ -303,9 +308,51 @@ final class Magnifier {
         let src = CFMachPortCreateRunLoopSource(nil, t, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
+        // Motion has its own tap, off at a settled 1x (setMotion): every move through an active tap is a wake of
+        // Wind's main thread, 12-13 ms/s of it with the mouse moving at 1x, where Wind does nothing with moves.
+        let mcb: CGEventTapCallBack = { _, type, event, refcon in
+            let me = Unmanaged<Magnifier>.fromOpaque(refcon!).takeUnretainedValue()
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if me.motionOn, let m = me.motionTap { Log.error("motion tap disabled (\(type.rawValue)), re-enabling"); CGEvent.tapEnable(tap: m, enable: true) }
+                return Unmanaged.passUnretained(event)
+            }
+            return me.handle(type, event)
+        }
+        if let m = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                     eventsOfInterest: motionMask, callback: mcb, userInfo: ref) {
+            motionTap = m
+            CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, m, 0), .commonModes)
+            CGEvent.tapEnable(tap: m, enable: true)
+            setMotion(false)                         // Wind starts at 1x
+        } else {
+            Log.error("motion tap could not be created")
+            return false
+        }
         Log.info("event tap installed")
         return true
     }
+
+    private var motionTap: CFMachPort?
+    private var motionOn = true
+    private var motionOffAt: CGPoint?
+    /// Motion through Wind's tap: on while anything may use it (zoomed, zooming in, Inspect, Wind's own selection),
+    /// turned on by every wake and off where the tick sleeps at 1x. Back on, the hand's motion while it was off counts
+    /// as the pointer's displacement (the view owner's "the hand moved"), and stale lock deltas are dropped.
+    private func setMotion(_ on: Bool) {
+        guard let m = motionTap, on != motionOn else { return }
+        motionOn = on
+        CGEvent.tapEnable(tap: m, enable: on)
+        if on {
+            if let a = motionOffAt, let b = Magnifier.pointer() { mouseDx += abs(b.x - a.x); mouseDy += abs(b.y - a.y) }
+            motionOffAt = nil; lastLoc = nil
+            pendingLockDx = 0; pendingLockDy = 0
+        } else {
+            motionOffAt = Magnifier.pointer()
+        }
+    }
+    #if WIND_TEST_CHANNEL
+    var motionTapOn: Bool { motionOn }
+    #endif
 
     // MARK: input
 
@@ -730,6 +777,7 @@ final class Magnifier {
     // MARK: tick
 
     func wake() {
+        setMotion(true)
         if let l = link, l.isPaused { lastTick = 0; l.isPaused = false; Stall.linkWoke() }
     }
 
@@ -935,6 +983,7 @@ final class Magnifier {
             }
             if inspect { inspectAtOneX(ptr); return true }
             l.isPaused = true
+            if !zoom.wantsZoomIn && !shotSwallowLeftUp { setMotion(false) }   // settled at 1x: moves need not wake Wind
             return true
         }
         return false
