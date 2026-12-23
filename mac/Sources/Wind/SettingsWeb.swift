@@ -128,6 +128,9 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
     private var pendingOpenUpdate = ""
 
     private func load(_ web: WKWebView, onboard: Bool) {
+        // A new page has no keybind box armed: a box armed on the old one never sent its "off", and Wind's
+        // binds stayed suspended until the window closed (MB65).
+        onCapture?(false)
         // First paint without a round trip: the page reads window.__windInit once (bridge.js getSession).
         if terminateObserver == nil {
             terminateObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -267,7 +270,7 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Log.error("settings: the web content process ended; reloading")
-        load(webView, onboard: false)
+        load(webView, onboard: onboarding && !config.onboarded)   // the setup stays the setup; once done, Settings
     }
 
     func windowWillClose(_ n: Notification) {

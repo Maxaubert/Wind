@@ -98,6 +98,10 @@ public struct Config: Codable, Equatable {
 
     public init() {}
 
+    /// The defaults as a JSON object, built once (load used to encode and parse them on every call).
+    nonisolated(unsafe) static let defaultsJSON: [String: Any] =
+        (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(Config()))) as? [String: Any] ?? [:]
+
     /// Decode a possibly partial JSON object on top of the defaults.
     public static func load(from data: Data) throws -> Config {
         var dropped: [String] = []
@@ -107,9 +111,20 @@ public struct Config: Codable, Equatable {
     /// As load(from:), and keys whose value has the wrong type are dropped back to their default
     /// (named in `dropped`) instead of rejecting the whole file.
     public static func load(from data: Data, dropped: inout [String]) throws -> Config {
-        let defaults = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Config())) as! [String: Any]
+        let defaults = Config.defaultsJSON
         guard let user = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw NSError(domain: "Wind", code: 1, userInfo: [NSLocalizedDescriptionKey: "config.json is not a JSON object"])
+        }
+        // Fast path: every key on top of the defaults, decoded once. Each key decodes on its own, so when this
+        // works it is what the per-key check below gives. That check ran a whole decode per key (about 3 ms a
+        // load, several per settings slider step on the main thread, MP66); it now runs only for a bad file.
+        var all = defaults
+        for (k, v) in user where defaults[k] != nil {
+            if defaults[k] is [Any], let s = v as? String { all[k] = [s] } else { all[k] = v }
+        }
+        if var c = try? JSONDecoder().decode(Config.self, from: JSONSerialization.data(withJSONObject: all)) {
+            c.clamp()
+            return c
         }
         var merged = defaults
         for (k, v) in user.sorted(by: { $0.key < $1.key }) where defaults[k] != nil {

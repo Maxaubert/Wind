@@ -197,6 +197,45 @@ test('drag reorders the Toggles list, and a row dragged in one list stays in it'
   expect(await names(page, 'toggles')).toEqual(['Keep cursor centred', 'Follow the text cursor', 'Follow keyboard focus', 'Engine']);
 });
 
+test('a press released outside the list leaves no pending drag behind (MB92)', async ({ page }) => {
+  await open(page);
+  const rows = rowsOf(page, 'sliders');
+  await rows.first().scrollIntoViewIfNeeded();
+  const before = await names(page, 'sliders');
+  const a = await rows.nth(1).locator('.k').boundingBox();
+  // Press on a row, slide sideways off the list (under 4 px vertically), release out there.
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 900, a.y + a.height / 2 + 2, { steps: 8 });
+  await page.mouse.up();
+  // Back over the list with no button held, well below the press: no row may lift.
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 70, { steps: 8 });
+  await expect(page.locator('.trow.dragging')).toHaveCount(0);
+  // A plain click on another row must not reorder the list.
+  await rows.nth(3).locator('.k').click();
+  await expect(page.locator('.trow.dragging')).toHaveCount(0);
+  expect(await names(page, 'sliders')).toEqual(before);
+});
+
+test('moving on right after a drop keeps the drop (MB92 review)', async ({ page }) => {
+  await open(page);
+  const rows = rowsOf(page, 'sliders');
+  await rows.first().scrollIntoViewIfNeeded();
+  const before = await names(page, 'sliders');
+  const a = await rows.nth(0).locator('.k').boundingBox();
+  const b = await rows.nth(2).locator('.k').boundingBox();
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2 + 4, { steps: 12 });
+  await page.mouse.up();
+  // The hand keeps moving while the row settles (button up): the drop must stand.
+  await page.mouse.move(b.x + b.width / 2 + 30, b.y + b.height / 2 + 20, { steps: 4 });
+  await expect(page.locator('.trow.dragging')).toHaveCount(0);
+  const after = await names(page, 'sliders');
+  expect(after).not.toEqual(before);
+  expect(after.indexOf(before[0])).toBe(2);
+});
+
 test('keyboard: Space picks up, arrows move, Space drops; Escape cancels', async ({ page }) => {
   await open(page);
   const grip = (list, name) => rowsOf(page, list).filter({ hasText: name }).locator('.grip');

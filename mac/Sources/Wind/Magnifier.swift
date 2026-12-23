@@ -881,7 +881,9 @@ final class Magnifier {
         // a level write the first read can be tens of points off for about 0.5 ms, then holds
         // (PROBE at the bottom edge, 2026-10-30: 989.08 then 1082.88 x5): read until two agree.
         var ptr = Magnifier.pointer() ?? CGPoint(x: center.x, y: center.y)
-        if levelWritten {
+        // Render and Backdrop never zoom macOS: the level write is Wind's own drawing, the pointer does not
+        // jump, and the up to 1.5 ms of sleeps on every zooming tick bought nothing (MP1).
+        if levelWritten && !DrawZoom.enabled {
             for _ in 0..<3 {
                 usleep(500)
                 guard let q = Magnifier.pointer() else { break }

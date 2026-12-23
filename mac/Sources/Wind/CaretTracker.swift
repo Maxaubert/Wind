@@ -401,6 +401,9 @@ final class CaretTracker {
         guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &val) == .success,
               let full = val as? String else { return nil }
         let all = full as NSString
+        // The index comes from an earlier read of the selection: a value that shrank since then puts it past
+        // the end, and substring past the end raises an exception Swift cannot catch (it quit Wind).
+        guard index >= 0, index <= all.length else { return nil }
         var runs: [(start: Int, len: Int, rect: CGRect)] = []
         var from = 0, seen = 0
         func walk(_ e: AXUIElement, _ depth: Int) {

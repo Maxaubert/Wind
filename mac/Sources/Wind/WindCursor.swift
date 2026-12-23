@@ -176,6 +176,7 @@ final class WindCursor {
             let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
             // Prompts are big; WindowServer's own windows (cursor, the recording indicator) are not prompts.
             if alpha < 0.05 || (b["Width"] ?? 0) <= 60 || (b["Height"] ?? 0) <= 40 || owner == "Window Server" { continue }
+            if DrawZoom.isMenuBarHost(owner: owner, bounds: b) { continue }
             return (w[kCGWindowNumber as String] as? Int ?? 0, owner)
         }
         return nil

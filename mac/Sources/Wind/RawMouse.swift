@@ -13,6 +13,7 @@ final class RawMouse {
     private var dx = 0.0, dy = 0.0
     private(set) var open = false
     private var tried = false
+    private var deniedAt: TimeInterval = -.infinity
 
     static var accessGranted: Bool { IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted }
 
@@ -25,7 +26,11 @@ final class RawMouse {
         if open { return true }
         // One attempt per grant: a retry every tick would build a new manager each frame.
         if tried { return false }
-        guard RawMouse.accessGranted else { return false }
+        // Not granted: ask macOS again at most every 2 s. The check is a permission lookup of 3-6 ms, and
+        // Inspect called this on every zoomed tick without Input Monitoring (MP7).
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - deniedAt < 2 { return false }
+        guard RawMouse.accessGranted else { deniedAt = now; return false }
         tried = true
         let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         // Mice only: a mouse also exposes a Pointer collection with the same X/Y, which counted

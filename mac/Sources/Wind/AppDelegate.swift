@@ -35,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         Log.info("Wind \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev") starting, pid \(getpid())")
         installSignalHandlers()
+        // Without it the re-hide after macOS shows the cursor never runs (27.2.1 changed the code it checks).
+        if !SkyLight.hasScoreboard { Log.error("cursor scoreboard not found on this macOS: the real cursor is not re-hidden when macOS shows it") }
         HIDGain.restoreSaved()
         Watchdog.spawn()
         Updater.cleanUpAfterUpdate()

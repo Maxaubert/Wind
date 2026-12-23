@@ -107,18 +107,25 @@ enum SkyLight {
         return cursorVisibleFn?(cid) ?? true
     }
 
+    /// The scoreboard page was found (this macOS's layout is known): the cursor checks are one byte read.
+    static var hasScoreboard: Bool { scoreboard != nil }
+
     private typealias ScoreboardFn = @convention(c) () -> UnsafeMutablePointer<UnsafeMutableRawPointer?>?
     /// CGSScoreboard is internal: its address is taken from the `bl` in exported SLCursorIsVisible,
-    /// after checking every instruction word around it (macOS 27.2 layout).
+    /// after checking every instruction word around it (macOS 27.2 layout). The prologue is either word: 27.2.1
+    /// (26B8132) starts both functions with `pacibsp` (d503237f), and the lookup failed there without a word in
+    /// the log, so the re-hide after macOS showed the cursor never ran (2026-12-23: Wind's cursor on macOS's zoom
+    /// with the real one beside it until the next zoom-out).
     private static let scoreboard: ScoreboardFn? = {
         guard let h = handle, let f = dlsym(h, "SLCursorIsVisible") else { return nil }
         let a = UInt(bitPattern: f) & 0x0000_7FFF_FFFF_FFFF
         guard let w = UnsafePointer<UInt32>(bitPattern: a) else { return nil }
         // The function's prologue, its call and its flag load, checked before the call target is used.
-        guard w[0] == 0xdac1a7fe, w[3] >> 26 == 0x25, w[5] == 0xf9400008, w[6] == 0x3940bd08 else { return nil }
+        let prologues: Set<UInt32> = [0xdac1a7fe, 0xd503237f]
+        guard prologues.contains(w[0]), w[3] >> 26 == 0x25, w[5] == 0xf9400008, w[6] == 0x3940bd08 else { return nil }
         let imm = Int(Int32(bitPattern: w[3] << 6) >> 6)
         let t = UInt(bitPattern: Int(a) + 12 + imm * 4)
-        guard let tw = UnsafePointer<UInt32>(bitPattern: t), tw.pointee == 0xdac1a7fe,
+        guard let tw = UnsafePointer<UInt32>(bitPattern: t), prologues.contains(tw.pointee),
               let raw = UnsafeRawPointer(bitPattern: t) else { return nil }
         return unsafeBitCast(raw, to: ScoreboardFn.self)
     }()
