@@ -72,6 +72,8 @@ for engine in a.engines.split(","):
 
     ctl("level 1"); ctl("warp 860 560"); time.sleep(1.0)
     measure("idle-1x", lambda: time.sleep(a.secs))
+    measure("moving-1x", pan)                     # using the Mac unzoomed: the mouse moving, Wind at 1x
+    ctl("level 1"); ctl("warp 860 560"); time.sleep(1.0)
     ctl("level 6"); time.sleep(1.5)
     measure("zoomed-still", lambda: time.sleep(a.secs))
     measure("zoomed-pan", pan)
