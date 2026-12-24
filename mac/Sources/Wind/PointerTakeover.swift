@@ -42,8 +42,13 @@ final class PointerTakeover {
             let gen = generation
             let t = DispatchSource.makeTimerSource(queue: q)
             t.schedule(deadline: .now(), repeating: 0.1, leeway: .milliseconds(10))
+            // To main only when the result changed, or while it is true (`suppressUntil` is judged there, so a
+            // true result keeps coming): not a main-thread wakeup every 100 ms for nothing (2026-12-24).
+            var sent: Bool?                              // this watch's last result sent; the queue only
             t.setEventHandler { [weak self] in
                 let now = PointerTakeover.detect()
+                guard now || sent != now else { return }
+                sent = now
                 DispatchQueue.main.async { self?.update(now, gen) }
             }
             t.resume()
