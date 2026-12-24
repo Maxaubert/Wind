@@ -52,6 +52,7 @@
 #include "edge_pan.h"        // mouse edge mode (issue #276 phase 2)
 #include "cursor_decode.h"   // edge mode measures the cursor body
 #include "focus_track.h"     // tracking: caret/focus watcher thread
+#include "caret_poll.h"      // tracking: caret backstop poll rate
 #include "tray_host.h"     // WindTray.exe owns the icon and menu (#291)
 #include "pan_glide.h"       // momentum after a flick (#430)
 #include "game_cursor.h"     // the view follows a game-drawn cursor late (#443)
@@ -602,7 +603,7 @@ static void UpdateCursorTint(TickState& t) {
     if (now - checkedMs >= 250) {   // a window-rect query, 4x a second at most
         checkedMs = now;
         const HWND fg = GetForegroundWindow();
-        fsApp = ForegroundCoversMonitor(t.mon) && !IsShellDesktopFg(fg);
+        fsApp = ForegroundCoversMonitor(fg, t.mon) && !IsShellDesktopFg(fg);
     }
     if (fsApp) g_tint.restore(true);
     else g_tint.apply(enc);
@@ -613,8 +614,9 @@ static wind::TrayShared* g_trayBlock = nullptr;
 
 // Event-driven idle (#71): read LIVE right before the wait, so nothing that arrived during the last
 // tick is slept on. Keyboard binds the hook cannot see (hook suspended by appShareKeys, failed,
-// or a bind outside the tracked set) are polled with GetAsyncKeyState, so they keep the loop ticking.
-static bool IdleNow(TickState& t) {
+// or a bind outside the tracked set) are polled with GetAsyncKeyState, so they shorten the sleep to
+// kIdlePollMs. Returns the sleep in ms, 0 = tick at the paced rate.
+static unsigned IdleNow(TickState& t) {
     wind::IdleInputs ii;
     ii.active = t.prevActive || t.cursorLock.locked();
     auto& st = g_input.state();
@@ -635,7 +637,7 @@ static bool IdleNow(TickState& t) {
     // watchdog runs at frame rate. At most six cheap calls per wake.
     for (int vk : kvs) if (vk && (GetAsyncKeyState(vk) & 0x8000)) { ii.anyHold = true; break; }
     ii.wakeHandle = g_input.wakeEvent() != nullptr;
-    return wind::IdleSleepOk(ii);
+    return wind::IdleWaitMs(ii);
 }
 
 static double QpcMs(const TickState& t, long long a, long long b) {
@@ -1007,8 +1009,8 @@ static void WatchForegroundAndKbHook(TickState& t) {
     // Throttled to ~10 Hz: foreground changes are human-speed events, so probing them every tick
     // (display refresh) would burn a few window queries 144x a second to answer a question that
     // changes maybe once a minute. Worst case the swap lands 100 ms late, which nobody can feel.
-    // OPT-IN, off by default: unconfigured, the hook stays installed and keys are swallowed
-    // everywhere exactly as before, and this costs a single string check per tick (no window
+    // OPT-IN, off by default: unconfigured, the hook stays installed while any key is bound (with
+    // none there is no hook at all, #660) and keys are swallowed everywhere exactly as before, and this costs a single string check per tick (no window
     // queries at all). An Actions rule with "Share zoom keys" (appShareKeys) trades swallowing for
     // smooth panning in that app.
     {   // Launch-quiesce cover watch (see TrackLaunchCover): probe at ~4Hz so a launching game's
@@ -1019,11 +1021,12 @@ static void WatchForegroundAndKbHook(TickState& t) {
         if (nowMs - t.lastCoverProbeMs >= 250) {
             t.lastCoverProbeMs = nowMs;
             HWND fg = GetForegroundWindow();
-            const bool cover = ForegroundCoversMonitor(t.mon);
+            const bool cover = ForegroundCoversMonitor(fg, t.mon);
             const bool borderless = fg && !(GetWindowLongPtrW(fg, GWL_STYLE) & WS_CAPTION);
             TrackLaunchCover(t, fg, cover, borderless);
         }
     }
+    // Also applies a bind change from the reload above (first key bound, last one removed, #660).
     g_input.setKeyboardHookWanted(t.cfg.appShareKeys == 0);   // idempotent: only posts on an actual change
     // LL keyboard-hook watchdog (issue #156). Windows SILENTLY evicts a low-level hook whose
     // callback misses LowLevelHooksTimeout: no notification, no error, the handle stays valid and
@@ -1336,7 +1339,7 @@ static void PickEngineAtZoomIn(TickState& t) {
         t.monRotated = DetectRotatedOutput(t.mon.device);
         auto* tAvail = dynamic_cast<TransformModel*>(t.mTransform);
         EnginePickInputs pin;
-        pin.coversMonitor  = ForegroundCoversMonitor(t.mon);
+        pin.coversMonitor  = ForegroundCoversMonitor(fgw, t.mon);
         pin.borderless     = fgw && !(GetWindowLongPtrW(fgw, GWL_STYLE) & WS_CAPTION);
         pin.primaryMonitor = t.mon.x == 0 && t.mon.y == 0;
         pin.shellDesktop   = t.fgCacheShell;
@@ -1694,7 +1697,7 @@ static TickForeground ReadForegroundAndArmWall(TickState& t, double lvl) {
     // and the hybrid instant switch below (GetForegroundWindow + window queries per tick add
     // up at 144Hz, and split reads can disagree mid-tick).
     HWND fgTick = GetForegroundWindow();
-    const bool fsCover = ForegroundCoversMonitor(t.mon);
+    const bool fsCover = ForegroundCoversMonitor(fgTick, t.mon);
     const bool fgBorderless = fgTick && !(GetWindowLongPtrW(fgTick, GWL_STYLE) & WS_CAPTION);
     // Pan wall (issue #148) - EVERY transform session on an MPO-enabled machine, not just
     // games (issue #197). The driver packs DWM's magnification translation into a 16-bit
@@ -1896,8 +1899,11 @@ static void StepTracking(TickState& t, double lvl, bool inspect, bool fsCover, b
         vi.msSinceButton = t.lastButtonMs ? double(nowMs - t.lastButtonMs) : 1e9;
         // Keyboard-driven only (#289). The hook and Raw Input both stamp the clock, so a suspended
         // hook no longer switches the gate off. No stamp at all and no hook: no information, no gate.
+        // A hook that is off because no key is bound (#660) is not that case: Raw Input covers it.
         const unsigned long long lastKey = g_input.lastAnyKeyDownMs();
-        vi.msSinceKey = lastKey ? double(nowMs - lastKey) : (g_input.kbHookActive() ? 1e9 : 0.0);
+        vi.msSinceKey = lastKey ? double(nowMs - lastKey)
+                                : (g_input.kbHookActive() || !g_input.anyKeyBind() ? 1e9 : 0.0);
+        if (trackEnabled) g_track.setFastPoll(wind::CaretPollFast(vi.msSinceKey));
         // #328: a key after the last mouse button means typing, so the click quiet period ends early.
         // Only a fresh non-modifier key down counts: a Ctrl/Shift release after a Ctrl/Shift+click,
         // or auto-repeat, is not typing (review #349).
@@ -3263,7 +3269,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         MessageBoxW(nullptr, L"Failed to install the mouse hook.", L"Wind", MB_ICONERROR);
         return 1;
     }
-    g_track.start();   // tracking (issue #276): caret/focus watcher, starts alongside the input router
+    g_track.start(cfg.trackCaret != 0 || cfg.trackFocus != 0);   // tracking (issue #276): caret/focus watcher, starts alongside the input router
 
     // Target monitor for this session: the cursor's monitor when multiMonitor is on, else the
     // primary. The first zoom-in re-checks and retargets if the cursor moved to another monitor.
@@ -3640,13 +3646,23 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             // edge, a hotkey/posted/sent message arrives, the quit event fires, or the housekeeping
             // timeout. Raw Input (every mouse move) is NOT in the wake mask; it is drained below.
             bool slept = false;
-            if (!zoomed && IdleNow(ts)) {
-                HANDLE hs[2] = { static_cast<HANDLE>(g_input.wakeEvent()), quitEvent };
-                const DWORD n = quitEvent ? 2 : 1;
+            const unsigned waitMs = zoomed ? 0 : IdleNow(ts);
+            const bool poll = waitMs == wind::kIdlePollMs;
+            bool maySleep = waitMs != 0;
+            if (poll) {   // the high-resolution timer, not the wait timeout: that one can stretch 16 ms to ~31
+                LARGE_INTEGER pollDue; pollDue.QuadPart = -(static_cast<LONGLONG>(waitMs) * 10000);
+                maySleep = timer && SetWaitableTimer(timer, &pollDue, 0, nullptr, nullptr, FALSE);
+            }
+            if (maySleep) {
+                HANDLE hs[3]; DWORD n = 0;
+                hs[n++] = static_cast<HANDLE>(g_input.wakeEvent());
+                if (quitEvent) hs[n++] = quitEvent;   // index 1, only when it exists
+                if (poll) hs[n++] = timer;            // always last; never in the 100 ms wait (stale signal)
                 const DWORD r = MsgWaitForMultipleObjectsEx(n, hs, wind::kIdleTimeoutMs,
                                                             QS_POSTMESSAGE | QS_SENDMESSAGE | QS_HOTKEY, 0);
-                if (n == 2 && r == WAIT_OBJECT_0 + 1) { running = false; break; }   // quit request
-                if (r == WAIT_OBJECT_0 || r == WAIT_OBJECT_0 + n || r == WAIT_TIMEOUT) {
+                if (quitEvent && r == WAIT_OBJECT_0 + 1) { running = false; break; }   // quit request
+                // Wake event, poll timer, message (index n) or timeout.
+                if (r <= WAIT_OBJECT_0 + n || r == WAIT_TIMEOUT) {
                     slept = true;
                     timerDeadlineQ = 0;
                     ts.wokeFromIdle = true;

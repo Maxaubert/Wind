@@ -7,6 +7,7 @@
 #include "logging.h"    // hook-watchdog events (issue #156)
 #include "typing_key.h" // the typing-key stamp for the click quiet period (#328)
 #include "event_order.h" // raw-UP reordering guard on event times
+#include "kb_hook_policy.h" // no keyboard bind, no keyboard hook (#660)
 #include <windows.h>
 #include <atomic>
 namespace wind {
@@ -57,8 +58,12 @@ static inline void StampPress() {
     g_pressQpc.compare_exchange_strong(zero, q.QuadPart, std::memory_order_relaxed);
 }
 // One mask keystroke per Alt/Win hold is enough (#301): set when injected, cleared when the keyboard
-// hook sees Alt or Win released. Without it a spun wheel injected two key events per notch.
+// hook or Raw Input (rawKeyUp) sees Alt or Win released. Without it a spun wheel injected two key
+// events per notch.
 static std::atomic<bool> g_maskedThisHold{false};
+static inline bool IsAltOrWinVk(int vk) {
+    return vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN;
+}
 // PublishButtonHeld runs on the hook, tick and main threads; unserialised, a stale recompute could
 // land after a newer one and strand a direction as held (#301).
 static std::atomic_flag g_publishLock = ATOMIC_FLAG_INIT;
@@ -84,9 +89,9 @@ static int HeldModsNow() {
 // One unassigned keystroke so a held Alt/Win is not released "alone" after we swallowed the event
 // in between (Start menu / menu-bar activation, see NeedsMaskKey). Injected: our hooks pass it.
 static void InjectMaskKey() {
-    // While the keyboard hook is suspended nothing would clear the once-per-hold flag, so mask
-    // every time then (the old behaviour).
-    if (g_router && g_router->kbHookActive() && g_maskedThisHold.exchange(true)) return;
+    // Once per hold while the keyboard hook clears the flag, or Raw Input does because the hook is
+    // off for want of a keyboard bind (#660). Suspended or evicted: mask every time.
+    if (g_router && (g_router->kbHookActive() || !g_router->anyKeyBind()) && g_maskedThisHold.exchange(true)) return;
     INPUT in[2]{};
     in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = (WORD)kMaskVk; in[0].ki.dwExtraInfo = (ULONG_PTR)kWindInjectTag;
     in[1] = in[0]; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
@@ -183,6 +188,15 @@ bool InputRouter::isBoundKey(int vk) const {
         || vk == panVk_[0].load(std::memory_order_relaxed) || vk == panVk_[1].load(std::memory_order_relaxed)
         || vk == panVk_[2].load(std::memory_order_relaxed) || vk == panVk_[3].load(std::memory_order_relaxed);
 }
+bool InputRouter::anyKeyBind() const {
+    const int vks[] = {
+        kbZoomInVk_.load(std::memory_order_relaxed),   kbZoomInVk2_.load(std::memory_order_relaxed),
+        kbZoomOutVk_.load(std::memory_order_relaxed),  kbZoomOutVk2_.load(std::memory_order_relaxed),
+        kbRecenterVk_.load(std::memory_order_relaxed), kbCursorLockVk_.load(std::memory_order_relaxed),
+        panVk_[0].load(std::memory_order_relaxed), panVk_[1].load(std::memory_order_relaxed),
+        panVk_[2].load(std::memory_order_relaxed), panVk_[3].load(std::memory_order_relaxed) };
+    return AnyHookableVk(vks, (int)(sizeof(vks) / sizeof(vks[0])));
+}
 void InputRouter::setPanKeys(const int vk[4], const int mods[4]) {
     // Only the old and new pan keys' pressed records are reset, so a held zoom key survives a pan
     // rebind. Swallow records are kept: a swallowed DOWN must still get its UP swallowed (#301).
@@ -235,6 +249,9 @@ bool InputRouter::keyPressed(int vk) const {
 // strength of a DOWN whose UP already went past us. Idempotent with the hook's own clear.
 void InputRouter::rawKeyUp(int vk, uint32_t eventTimeMs) {
     if (vk <= 0 || vk > 255) return;
+    // The next Alt/Win hold gets its own mask keystroke, also with no keyboard hook to see this. A
+    // late clear costs one extra mask at most.
+    if (IsAltOrWinVk(vk)) g_maskedThisHold.store(false, std::memory_order_relaxed);
     // Cross-thread reordering guard: WM_INPUT events are drained up to a tick late, so a raw UP
     // from a fast release-press can be processed AFTER the live hook already recorded the NEXT
     // press's DOWN - clearing here would then cancel a hold that is physically down (and wipe the
@@ -285,7 +302,7 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wParam, LPARAM lParam) {
         bool down = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
         bool up   = (wParam == WM_KEYUP   || wParam == WM_SYSKEYUP);
         // Alt or Win released: the next hold gets its own mask keystroke.
-        if (up && (vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN))
+        if (up && IsAltOrWinVk(vk))
             g_maskedThisHold.store(false, std::memory_order_relaxed);
         // Any key activity, down OR up: tracking's keyboard gate (#289). Ups count so a focus change
         // committed by a release (Alt+Tab held for a while) is still keyboard-driven (review).
@@ -467,11 +484,13 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wParam, LPARAM lParam) {
 // is serviced with microsecond latency. A low-level hook callback is delivered while the owning
 // thread is in a message-retrieval call (GetMessage), so this loop services every event instantly.
 // Tick thread -> hook thread: set the keyboard hook's installed state. wParam != 0 installs
-// (watchdog recovery, or leaving a game), wParam == 0 uninstalls (entering a game). A low-level
-// hook is bound to the message queue of the thread that installs it, so both must happen there.
+// (watchdog recovery, leaving an appShareKeys app, a first keyboard bind), wParam == 0 uninstalls
+// (entering such an app, the last keyboard bind removed). A low-level hook is bound to the message
+// queue of the thread that installs it, so both must happen there.
 static constexpr UINT kMsgSetKbHook = WM_APP + 11;
 
-static DWORD WINAPI HookThreadProc(LPVOID) {
+// param: non-null = install the keyboard hook too (kbHookInstallWanted at start).
+static DWORD WINAPI HookThreadProc(LPVOID param) {
     MSG msg;
     PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);   // force a message queue to exist
     // A low-level hook callback must complete within LowLevelHooksTimeout or Windows silently
@@ -490,7 +509,7 @@ static DWORD WINAPI HookThreadProc(LPVOID) {
     // meaningful latency to the mouse path). It swallows keyboard zoom/recenter binds. Best-effort:
     // mouse-hook success still gates start()'s overall result; a missing keyboard hook just falls
     // back to GetAsyncKeyState polling (no swallowing) via kbHookActive().
-    g_kbHook    = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, hmod, 0);
+    if (param) g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, hmod, 0);
     g_hookOk = (g_mouseHook != nullptr);
     g_kbOk   = (g_kbHook != nullptr);
     SetEvent(g_hookReady);                                        // publish the install result to start()
@@ -511,7 +530,7 @@ static DWORD WINAPI HookThreadProc(LPVOID) {
             // may have been missed, which would suppress every later mask keystroke.
             g_maskedThisHold.store(false, std::memory_order_relaxed);
             if (want) g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, hmod, 0);
-            if (g_router) g_router->onKbHookStateChanged(want && g_kbHook != nullptr);
+            if (g_router) g_router->onKbHookStateChanged(want, want && g_kbHook != nullptr);
             continue;
         }
         TranslateMessage(&msg);
@@ -542,12 +561,14 @@ bool InputRouter::start(int inButtonId, int inButtonId2, int outButtonId, int ou
     // we block here only until it reports success/failure via g_hookReady.
     g_hookReady = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!g_hookReady) return false;
-    g_hookThread = CreateThread(nullptr, 0, HookThreadProc, nullptr, 0, &g_hookThreadId);
+    kbHookRequested_ = kbHookInstallWanted();
+    g_hookThread = CreateThread(nullptr, 0, HookThreadProc, kbHookRequested_ ? this : nullptr, 0, &g_hookThreadId);
     if (!g_hookThread) { CloseHandle(g_hookReady); g_hookReady = nullptr; return false; }
     WaitForSingleObject(g_hookReady, INFINITE);
     CloseHandle(g_hookReady); g_hookReady = nullptr;
     hookActive_.store(g_hookOk);     // hook is now the sole button-state authority (see hookActive())
     kbHookActive_.store(g_kbOk);     // keyboard hook is the authority for bound-key state (see kbHookActive())
+    if (!kbHookRequested_) wind::Log(wind::LogLevel::Info, "input", "keyboard hook off (no keyboard binds)");
     return g_hookOk;
     // Raw Input registration (RIDEV_INPUTSINK) + WM_INPUT decoding live in main.cpp's
     // message-only window, which calls AccumulateRaw() with the decoded deltas.
@@ -575,7 +596,7 @@ static void ReleaseSwallowedKeys() {
 }
 // Watchdog entry points (issue #156). See the header for why an evicted hook is invisible.
 void InputRouter::requestKbHookReinstall() {
-    if (!kbHookWanted_.load(std::memory_order_relaxed)) return;   // deliberately suspended, not dead
+    if (!kbHookInstallWanted()) return;   // off on purpose, not dead
     // The hook we are replacing is dead, so anything it recorded as held can never be released by
     // it (issue #167). Drop those records before the new hook goes in, or recovery inherits a
     // phantom hold and the zoom runs away the moment the hook is authoritative again.
@@ -589,30 +610,33 @@ void InputRouter::requestKbHookReinstall() {
 }
 
 void InputRouter::setKeyboardHookWanted(bool want) {
-    if (kbHookWanted_.exchange(want, std::memory_order_relaxed) == want) return;   // no change
+    kbHookWanted_.store(want, std::memory_order_relaxed);
+    const bool install = kbHookInstallWanted();
+    if (install == kbHookRequested_) return;   // no change
+    kbHookRequested_ = install;
     // Stop claiming authority the moment we ask for a suspend, so the very next tick already polls
     // (binds keep working: with the hook gone nothing swallows them, so GetAsyncKeyState is right).
     // Release whatever it was holding at the same time (issue #167): suspending mid-press leaves a
     // DOWN the hook will never see the UP for, and that record survives to poison the next resume.
-    if (!want) {
+    if (!install) {
         kbHookActive_.store(false, std::memory_order_relaxed);
         ReleaseSwallowedKeys();
     }
-    if (g_hookThreadId) PostThreadMessageW(g_hookThreadId, kMsgSetKbHook, want ? 1 : 0, 0);
+    if (g_hookThreadId) PostThreadMessageW(g_hookThreadId, kMsgSetKbHook, install ? 1 : 0, 0);
 }
 
-void InputRouter::onKbHookStateChanged(bool active) {
+void InputRouter::onKbHookStateChanged(bool requested, bool active) {
     kbHookActive_.store(active, std::memory_order_relaxed);
     const bool recovering = kbHookRecovering_.exchange(false, std::memory_order_relaxed);
-    if (!kbHookWanted_.load(std::memory_order_relaxed)) {
-        wind::Log(wind::LogLevel::Info, "input",
-                  "keyboard hook SUSPENDED (fullscreen game foreground); binds poll instead");
+    if (!requested) {   // the message's own request: the live state may already have moved on
+        wind::Log(wind::LogLevel::Info, "input", "keyboard hook off (%s)",
+                  anyKeyBind() ? "zoom keys shared with this app" : "no keyboard binds");
     } else if (active && recovering) {
         unsigned n = kbHookReinstalls_.fetch_add(1, std::memory_order_relaxed) + 1;
         wind::Log(wind::LogLevel::Warn, "input",
                   "keyboard hook was evicted by Windows; re-installed (recovery #%u)", n);
     } else if (active) {
-        wind::Log(wind::LogLevel::Info, "input", "keyboard hook resumed (no fullscreen game foreground)");
+        wind::Log(wind::LogLevel::Info, "input", "keyboard hook on");
     } else {
         // Left false: main keeps polling, which still works (nothing is swallowing). The next
         // detected divergence retries, so a transient failure heals on the following press.

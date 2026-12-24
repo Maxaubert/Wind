@@ -215,10 +215,11 @@ session; the Inspect crosshair is then a window of Wind's.
   `SetSystemCursor` calls, which froze the 1x landing frame on the tick thread. The zoom-out repaint
   nudge rides on the worker after the restore. `restoreSync()` waits (shutdown); the crash filter
   restores directly. The blanker and the crosshair window are always created, whatever the config.
-- **`CursorSprite`** (`src/cursor/cursor_sprite.*`) is a small layered window that only ever carries the
-  Inspect crosshair (`showCrosshair`; it renders no cursor shape any more). It sits at the look point
-  in desktop coordinates, so DWM shows it at the view's centre, magnified. `keepOnTop()` re-asserts
-  topmost only when displaced.
+- **`CursorSprite`** (`src/cursor/cursor_sprite.*`) is a small layered window that carries the Inspect
+  crosshair (`showCrosshair`) and, in a Wind session, the cursor shape (`refreshShape`). It sits at the look point
+  in desktop coordinates, so DWM shows it at the view's centre, magnified. `place()` moves it with
+  a position-only `UpdateLayeredWindow`, cheaper than `SetWindowPos`, and only when the window origin
+  changes. `keepOnTop()` re-asserts topmost only when displaced.
 - **Zoom-out handoff.** Windows repaints a restored pointer only on the next cursor event, so a
   1 px `SetCursorPos` nudge and back makes it appear without moving the hand.
 
@@ -335,11 +336,13 @@ the mouse hook only swallows clicks.
 The view can follow the text caret (`trackCaret`, default on) and keyboard focus (`trackFocus`,
 default off). `FocusTracker` (`src/track/focus_track.*`) runs on its own thread with WinEvents,
 `GetGUIThreadInfo` and UI Automation, and publishes a snapshot; the tick never calls UIA.
-`FocusTracker::run` hands that thread to `FocusRun` (`focus_track.cpp`): `setUp` (COM, UIA timeouts,
-`FocusLookup`, WinEvent hooks), `messageLoop` (wakes, 30 ms coalescing, the 16 ms backstop poll) and
-`tearDown`. A wake calls `resolve`, which reads Java carets in `readJavaCaret`, follows focus, and
-leaves the caret to `followCaret` (sources in `findCaret`: xterm input, Win32, UIA, MSAA fixes).
-`followCaret` builds the focus key (`buildFocusKey`), swaps a suspect UIA caret for MSAA's
+`FocusTracker::run` hands that thread to `FocusRun` (`focus_track.cpp`): `setUp` (COM, WinEvent hooks,
+`ensureUia`), `messageLoop` (wakes, 30 ms coalescing, the caret backstop poll) and `tearDown`.
+`ensureUia` (UIA, its timeouts, `FocusLookup`, the UIA focus event handler) runs once: at launch when
+caret or focus following is on, otherwise at the first activation after one is switched on.
+A wake calls `resolve`, which reads Java carets in `readJavaCaret`, follows focus, and leaves the
+caret to `followCaret` (sources in `findCaret`: xterm input, Win32, UIA, MSAA fixes). `followCaret`
+builds the focus key after a focus change (`buildFocusKey`), swaps a suspect UIA caret for MSAA's
 (`preferMsaaIfSuspect`) and trims it (`trimCaret`).
 
 - **Tracking never moves the pointer.** While caret or focus owns the view, the view is detached
@@ -351,6 +354,11 @@ leaves the caret to `followCaret` (sources in `findCaret`: xterm input, Win32, U
 - **Only keyboard-driven caret moves are followed.** The first caret after a focus change is a
   baseline. After a click there is a 1 s quiet period, ended early by a fresh non-modifier key down
   (`src/input/typing_key.h`), never by key-ups, auto-repeat or Ctrl/Shift.
+- **The backstop poll runs fast only near a key** (`src/track/caret_poll.h`): every 16 ms until 1.5 s
+  after the last key event (`setFastPoll`, from the tick), then every 100 ms. A caret is followed only
+  within 1 s of a key, so faster polling is wasted cross-process work. It never stops: the slow poll
+  keeps the last caret current, so a scroll is not published as typing at the next key. For 150 ms
+  after the change to fast, polls skip the poll caches below. No timer with `trackCaret=0`.
 - **A focus event for the same control is not a focus change** (`src/track/focus_identity.h`). Notepad
   and VS Code fire them while typing, about three per app switch, and each used to re-baseline, so
   the first second of typing after a switch was not followed. Same foreground window, same focus

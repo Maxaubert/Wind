@@ -27,6 +27,8 @@ MonitorTarget MonitorUnderCursor();
 bool SameMonitor(const MonitorTarget& a, const MonitorTarget& b);
 
 // True when the foreground window covers the whole target monitor (fullscreen/borderless app).
+// Pass fg when the caller already read it, so its facts all describe the same window.
+bool ForegroundCoversMonitor(HWND fg, const MonitorTarget& mon);
 bool ForegroundCoversMonitor(const MonitorTarget& mon);
 
 // The invisible game-inspect focus-steal helper window (issue #144). Defined once, in

@@ -147,7 +147,7 @@ struct Config {
     // over the affected app removes the stall completely; the cost is that the app then also sees
     // the zoom key (which was ALREADY true for raw-input games, where swallowing never worked).
     //
-    // Off by default, so out of the box the hook stays installed and keys are swallowed
+    // Off by default, so while any key is bound the hook stays installed and keys are swallowed
     // everywhere, exactly as before. Named apps only (no blanket "all games" switch): the trade is
     // per app, and applying it to everything fullscreen would silently stop swallowing in apps the
     // user never considered.

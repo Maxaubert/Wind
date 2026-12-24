@@ -12,7 +12,7 @@ hooks. The code is `src/input/input_router.*`, the `WM_INPUT` handling in `src/c
 | Channel | Used for | Why this channel |
 |---|---|---|
 | `WH_MOUSE_LL` (`MouseProc`) | Mouse button and click binds, wheel binds, Inspect click interception | The only user-mode way to swallow a mouse event |
-| `WH_KEYBOARD_LL` (`KbProc`) | Keyboard binds: down-state and swallowing | Same for keys; also the authority for bound-key state, since a swallowed key never reaches `GetAsyncKeyState` |
+| `WH_KEYBOARD_LL` (`KbProc`) | Keyboard binds: down-state and swallowing | Same for keys; also the authority for bound-key state, since a swallowed key never reaches `GetAsyncKeyState`. Installed only while a keyboard bind exists |
 | Raw Input (`RIDEV_INPUTSINK`, `WM_INPUT` in `WndProc`) | HID mouse deltas for locked and Inspect panning; UP-event safety nets | HID level: unaffected by `ClipCursor`, `SetCursorPos` and `ShowCursor`, and not subject to the hook timeout |
 | `RegisterHotKey` | Hide pointer, Anchor to centre, hotkey-mode quick zoom, Win+Esc quit (Ctrl+Alt+Q when Win+Esc is taken) | The OS suppresses a registered hotkey from other apps; these are toggles, not held keys |
 
@@ -23,7 +23,9 @@ the pointer every frame, so `GetCursorPos` deltas read zero. HID mickeys keep ar
 
 ## The hook thread
 
-Both LL hooks are installed by `HookThreadProc`, a thread that only pumps messages.
+Both LL hooks are installed by `HookThreadProc`, a thread that only pumps messages. The mouse hook is
+always there; the keyboard hook only while it has a job (see [When the keyboard hook is
+off](#when-the-keyboard-hook-is-off)).
 
 - **Windows services an LL hook on the thread that installed it**, holding each input event until
   that thread responds. On the main thread the hook waited behind the present, delaying all system
@@ -63,6 +65,9 @@ Bound inputs are eaten so they never also fire in the focused app.
   bind.
 - **Mask key with Alt or Win.** Swallowing a key while Alt or Win is held injects one mask key (VK
   0xE8); otherwise Windows sees the modifier tapped alone and opens Start or the app's menu bar.
+  Once per hold: the keyboard hook clears the flag when Alt or Win goes up, and so does Raw Input
+  (`rawKeyUp`), which is the only one to see it with no keyboard bind. While a bound keyboard hook is
+  suspended or evicted, every swallowed event is masked.
 - **Wind's own injections** carry `kWindInjectTag` in `dwExtraInfo`. Only the mouse hook skips
   them (Inspect's injected click also carries `LLMHF_INJECTED`). The keyboard hook does not check
   the tag, so the mask keystroke counts as a key event there. Other injectors (AutoHotkey) count
@@ -153,11 +158,25 @@ bound key held while `keyPressed()` says up means the hook is gone. After a 250 
 releases swallowed-key records and posts `kMsgSetKbHook` to the hook thread, which must install
 the hook itself.
 
-**`appShareKeys`** (Share zoom keys on a program's Actions page). An LL keyboard hook taxes system input just by existing: the raw input thread
-waits on the hooking thread for every keystroke, so a held auto-repeating key puts a stall into the
-mouse stream of the foreground game. The switch uninstalls the keyboard hook while that program is
-in front (`setKeyboardHookWanted(false)`); binds keep working through polling.
-Off by default.
+## When the keyboard hook is off
+
+An LL keyboard hook taxes system input just by existing: the raw input thread waits on the hooking
+thread for every keystroke, so a held auto-repeating key puts a stall into the mouse stream of the
+foreground game. So it is installed only when `kbHookInstallWanted()` says so:
+
+- **A keyboard bind exists** (`anyKeyBind`, rule in `src/input/kb_hook_policy.h`): zoom, recenter,
+  Inspect or pan. A setup with only button, click or wheel binds never installs it (#660). That is
+  not a failed hook: nothing polls, the loop still sleeps, the watchdog stays quiet, and Raw Input
+  feeds tracking's key clock and the mask-key flag.
+- **`appShareKeys` is off** (Share zoom keys on a program's Actions page, off by default). While that
+  program is in front the hook is removed and keyboard binds keep working through polling (every 16 ms
+  at 1x, see [02](02-tick-loop.md#idle-the-loop-sleeps-at-1x)). Click and wheel binds
+  pass through to the program too; that gate is `keyboardHookWanted()`, which does not look at the
+  binds.
+
+`setKeyboardHookWanted` runs every tick after the config reload and posts `kMsgSetKbHook` only when the
+answer changes, so a new key's modifiers are always stored before the hook goes in. Until the hook is
+in, a new bind is polled. The log says `keyboard hook on` or `keyboard hook off (reason)`.
 
 ## Bound keys still reach games
 

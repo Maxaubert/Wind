@@ -200,7 +200,7 @@ are refresh-rate dependent**, so every tick-tuned constant derives from the dete
 Device-lost recovery lives in the main loop: restore the cursor, clean Inspect state, mark the
 churny backstop if a transform game session was live in the last 30 s, rebuild on a 500 ms backoff.
 While a transform session runs the idle render engine cannot notice a TDR itself, so the loop polls
-`GetDeviceRemovedReason` (`RenderEngine::pollDeviceRemoved`). A render session that loses its device
+`GetDeviceRemovedReason` (`RenderEngine::pollDeviceRemoved`, at most 4 times a second). A render session that loses its device
 is torn down (`TeardownSession`, a 1x Inspect session included) and the view goes to the transform
 engine at 1x instead of freezing the loop; the next active tick enters a fresh transform session.
 Picks go to Transform while the device stays lost (`EnginePickInputs::renderLost`).
@@ -209,7 +209,8 @@ Picks go to Transform while the device stays lost (`EnginePickInputs::renderLost
 
 At 1x with nothing in flight the loop sleeps in `MsgWaitForMultipleObjectsEx` on the input
 router's wake event and the quit event (100 ms timeout, mask
-`QS_POSTMESSAGE | QS_SENDMESSAGE | QS_HOTKEY`). The rule is `IdleNow` (pure, `src/core/idle_policy.h`).
+`QS_POSTMESSAGE | QS_SENDMESSAGE | QS_HOTKEY`). The rule is `IdleNow` (pure half: `IdleWaitMs`,
+`src/core/idle_policy.h`).
 Measured: Wind's CPU at 1x went from 37.5 to 3.1 ms per second, and a zoom starts 3–6 ms after the
 waking wheel notch.
 
@@ -219,8 +220,12 @@ waking wheel notch.
 - **Never add `QS_RAWINPUT`/`QS_INPUT` to the mask**: every mouse move system-wide would wake it.
   Raw Input is drained after the wake, and motion accumulated while asleep is zeroed.
 - The loop stays awake while a zoom or key is held, wheel steps or a quick zoom are pending, an
-  engine rest, reveal, glide or pan runs, for 500 ms after a session, and whenever input could only
-  be seen by polling (hook missing, suspended or evicted).
+  engine rest, reveal, glide or pan runs, for 500 ms after a session, and whenever the mouse hook is
+  missing.
+- **A keyboard bind that can only be polled shortens the sleep to 16 ms** (`kIdlePollMs`: keyboard
+  hook suspended by Share zoom keys, failed or evicted). The high-resolution pacing timer joins the
+  wait as its last handle, because the wait's own timeout can stretch 16 ms to about 31 ms. The poll
+  that sees the key held puts the loop back at full rate.
 - The wake tick clamps the motion dt to one frame and skips the pacing ring and diagnostics.
 
 ## Priority under background load
@@ -237,13 +242,13 @@ The core process runs these threads. Named threads show up by name in WPA and de
 | Thread | Name | Source | Job |
 |---|---|---|---|
 | Tick | `Wind tick` | `src/core/main.cpp` | The loop and every Magnification call. Highest priority, see above |
-| Input hooks | `Wind input hooks` | `src/input/input_router.cpp` | LL mouse and keyboard hooks, Raw Input registration |
-| Focus tracker | (WinEvent loop) | `src/track/focus_track.cpp` | Caret and focus tracking, own COM apartment |
-| Focus lookup | `Wind focus lookup` | `src/track/focus_track.cpp` | One UIA focus query at a time, detached on timeout |
+| Input hooks | `Wind input hooks` | `src/input/input_router.cpp` | LL mouse hook, plus the keyboard hook while a key is bound |
+| Focus tracker | `Wind focus tracker` | `src/track/focus_track.cpp` | Caret and focus tracking, own COM apartment |
+| Focus lookup | `Wind focus lookup` | `src/track/focus_track.cpp` | One UIA focus query at a time, detached on timeout. Not started while caret and focus following are off |
 | Cursor swaps | `Wind cursor swaps` | `src/cursor/cursor_blanker.cpp` | System cursor hide, tint and restore swaps, off the tick |
-| DWM watch | `Wind DWM watch` | `src/transform/dwm_watch.cpp` | Polls for a dwm.exe restart once a second, bumps a generation |
+| DWM watch | `Wind DWM watch` | `src/transform/dwm_watch.cpp` | Checks for a dwm.exe restart once a second (one window lookup; the full process scan runs only when that differs), bumps a generation |
 | Log writer | `Wind log writer` | `src/core/logging.cpp` | Drains the log queue to disk (1000 ms wait) |
-| Tray supervisor | (unnamed) | `src/tray/tray_host.cpp` | Keeps `WindTray.exe` running, rate limited |
+| Tray supervisor | `Wind tray supervisor` | `src/tray/tray_host.cpp` | Keeps `WindTray.exe` running, rate limited |
 | Trace dump | (short lived) | `src/transform/transform_model.cpp` | Writes the `txTrace=1` CSV at session end, below normal priority |
 
 WindConfig has its own short-lived export thread, and the timer-polling threads (DWM watch, log
@@ -255,7 +260,7 @@ writer) wake on a timer even at 1x, a known cost of the idle design.
   [06](06-input.md).
 - **Focus-tracker thread** (`FocusTracker`, `src/track/focus_track.cpp`). WinEvents, `GetGUIThreadInfo`
   and UI Automation can block and want their own message loop and COM apartment. The tick only
-  calls `setActive()` and reads `snapshot()`. See [07](07-cursor.md).
+  calls `setActive()` and `setFastPoll()` and reads `snapshot()`. See [07](07-cursor.md).
 - **Magnification runtime owner.** Magnification calls are thread-affine: only the thread that
   called `MagInitialize` can drive the transform. That is the tick thread, and every Magnification
   call is made on it. See [05](05-transform-engine.md).
