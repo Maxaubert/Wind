@@ -77,6 +77,12 @@ final class ClearCursor: @unchecked Sendable {
     private var refusedSets = 0             // Wind's transparent set read back as another cursor: refused, or raced (Health)
     private var nilReadBacks = 0            // ... read back as nothing (nil)
     private var ownCount = 0                // Wind's own windows' cursor sets turned transparent at the source (tests)
+    #if WIND_TEST_CHANNEL
+    private var pollCounts = [0, 0, 0, 0]   // looks while the busy hide holds, app sets left unanswered, probes, shown through the hide
+    /// The busy hide's counts (tests, perf_bench).
+    var busyCounts: [Int] { lock.lock(); defer { lock.unlock() }; return pollCounts }
+    private func countPoll(_ i: Int) { lock.lock(); pollCounts[i] += 1; lock.unlock() }
+    #endif
     private var beatTimer: Timer?
     /// Wind's transparent cursor. Its size and hotspot are its signature: a read of the system cursor
     /// that shows them is Wind's own set, not an app's.
@@ -236,6 +242,9 @@ final class ClearCursor: @unchecked Sendable {
         guard current else { return }
         let shownAnyway = on && repeatHidden && SkyLight.scoreboardShown    // an app switch shows it through a hide
         if on == repeatHidden && !shownAnyway { return }
+        #if WIND_TEST_CHANNEL
+        if shownAnyway { countPoll(3) }
+        #endif
         if !on || shownAnyway { CGDisplayShowCursor(CGMainDisplayID()) }
         if on { CGDisplayHideCursor(CGMainDisplayID()) }
         repeatHidden = on
@@ -307,6 +316,14 @@ final class ClearCursor: @unchecked Sendable {
     private func poll(session s: Int) {
         lock.lock(); var last = ours; lock.unlock()     // 0 (start's set raced with an app's): look at once
         var quick = false, hidden = false
+        // While the busy hide holds, an app's repeat is not answered with a transparent set (2026-12-24): the real cursor
+        // is hidden, and each of Wind's sets moved the cursor seed, which is what let the app's AppKit send its next
+        // repeat (it drops a same-cursor set unless the seed moved). Over Chrome that was about 240 sets, reads and
+        // re-sets a second on a pan. `dirty`: the real cursor holds the app's image under the hide, so it is set
+        // transparent before anything shows it (the hide ending, an app switch showing it through) and probed every
+        // 0.1 s, which lets one repeat through to keep the busy hide alive.
+        var dirty = false, probeAt = 0.0
+        let probeEvery = 0.1
         let (slow, fast) = ClearCursor.pollUs
         // Each pass in its own pool: this thread has no run loop, so the autoreleased cursors and images of every read
         // (NSCursor.currentSystem, its image's pixels) stayed until the session ended. Over Chrome, whose sets the poll
@@ -333,7 +350,19 @@ final class ClearCursor: @unchecked Sendable {
             if stale != stalled { stalled = stale }
             let hideNow = !stale && now < busyUntil
             lock.unlock()
+            if stale { dirty = false }                  // the app's cursor is set on purpose
             if hideNow || hidden {
+                #if WIND_TEST_CHANNEL
+                if hideNow { countPoll(0) }
+                #endif
+                if dirty && !stale && (!hideNow || SkyLight.scoreboardShown || now - probeAt >= probeEvery) {
+                    #if WIND_TEST_CHANNEL
+                    if hideNow && now - probeAt >= probeEvery { countPoll(2) }
+                    #endif
+                    guard setClear(session: s) else { return false }
+                    dirty = false; probeAt = now
+                    lock.lock(); last = ours; lock.unlock()
+                }
                 repeatHide(hideNow, session: s)
                 if hidden && !hideNow && !stale { recheckHover() }
                 hidden = hideNow
@@ -356,10 +385,19 @@ final class ClearCursor: @unchecked Sendable {
             defer { if flash { quickShow() } }
             let current = NSCursor.currentSystem
             if let c = current, !isClear(c) {
-                guard setClear(session: s) else { return false }   // first: the app's cursor is on screen until then
+                let answer = !hidden || wasStalled || now - probeAt >= probeEvery
+                if answer {
+                    guard setClear(session: s) else { return false }   // first: the app's cursor is on screen until then
+                    if hidden { dirty = false; probeAt = now }
+                } else {
+                    dirty = true                        // hidden: left as the app's (see `dirty`)
+                    #if WIND_TEST_CHANNEL
+                    countPoll(1)
+                    #endif
+                }
                 let key = c.image.cursorKey             // pixels: same size and hotspot can be another cursor
                 lock.lock()
-                resetCount += 1; last = ours
+                if answer { resetCount += 1; last = ours }
                 if active && session == s {
                     if key == appKey {
                         if now - repeatAt < ClearCursor.repeatWithin { busyUntil = now + ClearCursor.busyHold }

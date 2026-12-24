@@ -572,7 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "realCursorVisible": SkyLight.realCursorVisible && !ClearCursor.shared.systemIsClear,
             "realCursorShown": SkyLight.realCursorVisible, "realCursorClear": ClearCursor.shared.isActive,
             "ownsCursor": SkyLight.ownsCursor,
-            "clearCursorCounts": ClearCursor.shared.counts,
+            "clearCursorCounts": ClearCursor.shared.counts, "clearCursorPoll": ClearCursor.shared.busyCounts,
             "health": ["leaks": Health.leaksSinceLaunch, "leaking": Health.leaking, "log": Health.url.path],
             "windCursor": mag.windCursorAt.map { [$0.x, $0.y] } ?? [],
             "cursorCovered": mag.cursorCovered ?? 0, "handedOver": DrawZoom.handedOver, "drawCapturing": DrawZoom.shared.capturing,
