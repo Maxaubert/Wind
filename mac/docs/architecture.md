@@ -1176,6 +1176,9 @@ does not touch Render.
   such frame brought the next, a loop at the refresh rate that kept WindowServer at
   41-54% CPU and the GPU at 54-66% with the view still (main before 0.4.0). Now 2-6% and 3-11% (1x:
   1-2% and 2-3%). Changes outside the view (a menu-bar item at 40 Hz) cost nothing.
+  While the view moves (and for 25 ms after) the compare is skipped and every frame counts as changed: each
+  goes up anyway then, and the buffer locks and memcmp were most of the capture queue (24 ms/s on a steady
+  pan, 2.3 without, 2026-12-24).
   A frame compared against a view the tick has moved since counts as changed (a change in the strip just
   come into view stayed stale once the view stopped); `e2e_draw.py` checks a change in a still view and one
   outside it that the view then pans onto, in both modes (`scalecard patch`).

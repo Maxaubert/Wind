@@ -1219,6 +1219,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private let capLock = NSLock()
     nonisolated(unsafe) private var capView: CGRect?
     nonisolated(unsafe) private var capPrev: CVPixelBuffer?
+    nonisolated(unsafe) private var capMovedAt = 0.0     // when capView last changed (CACurrentMediaTime)
     // The capture's colour space (from the surfaces' IOSurfaceColorSpace before it is taken off), for the xBR drawable.
     nonisolated(unsafe) private var capColorSpaceValue: CFTypeRef?
     nonisolated(unsafe) private var capColorSpace: CGColorSpace?
@@ -1227,7 +1228,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private func publishCapView(_ uv: Upscaler.View?, size: CGSize, px: Double) {
         let r = uv.map { CGRect(x: Double($0.uvMin.x) * size.width * px, y: Double($0.uvMin.y) * size.height * px,
                                 width: Double($0.uvMax.x - $0.uvMin.x) * size.width * px, height: Double($0.uvMax.y - $0.uvMin.y) * size.height * px).insetBy(dx: -6, dy: -6) }
-        capLock.lock(); capView = r; capLock.unlock()
+        capLock.lock(); if r != capView { capMovedAt = CACurrentMediaTime() }; capView = r; capLock.unlock()
         publishedCapView = r
     }
     /// The last view published to the capture queue (main thread's copy).
@@ -1240,8 +1241,13 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// still: WindowServer 41-54% CPU and the GPU 54-66%, against 3-5% and 4-9% now (scaling_truth,
     /// 2026-11-03). Changes outside the view (a menu-bar item animating at 40 Hz) cost nothing either.
     private func changedInView(_ pb: CVPixelBuffer, dirty: [CGRect]?) -> (changed: Bool, view: CGRect?) {
-        capLock.lock(); let view = capView, prev = capPrev; capPrev = pb; capLock.unlock()
-        let changed = changedInView(pb, prev: prev, view: view, dirty: dirty)
+        capLock.lock(); let view = capView, prev = capPrev, moving = CACurrentMediaTime() - capMovedAt < 0.025; capPrev = pb; capLock.unlock()
+        // While the view moves (or moved in the last 25 ms) every frame goes up anyway: one compared against a view
+        // that has moved since counts as changed on main, and an unchanged one is shown by the next layout
+        // (captureStale) or encoded by the next pass. So the compare's answer is unused then, and it was most of
+        // the capture queue: its buffer locks and memcmp took 24 ms/s on a steady pan, 2.3 without (2026-12-24).
+        // Only more frames count as changed, never fewer.
+        let changed = moving || changedInView(pb, prev: prev, view: view, dirty: dirty)
         #if WIND_TEST_CHANNEL
         // Where the capture's frames come from (perf_bench, 2026-12-24): all of them, those marked dirty over
         // the whole screen (the overlay's own commits), those with a dirty rect in the view, and the changed ones.
@@ -1256,7 +1262,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     }
     #if WIND_TEST_CHANNEL
     nonisolated(unsafe) private var capCounts = [0, 0, 0, 0]
-    /// Capture frames since launch: all, full-screen dirty, dirty in the view, changed in the view.
+    /// Capture frames since launch: all, full-screen dirty, dirty in the view, changed in the view (every frame while it moves).
     var captureCounts: [String: Int] {
         capLock.lock(); defer { capLock.unlock() }
         return ["frames": capCounts[0], "fullDirty": capCounts[1], "hitsView": capCounts[2], "changed": capCounts[3]]
