@@ -27,7 +27,9 @@ def take_screen():
 def relaunch_with_channel(direct=False, extra=None, app=None):
     """The command channel exists only in test builds: build build/test/Wind.app, run it instead of
     the installed Wind, and bring the installed one back on exit. `app`: run that test build instead
-    (no build; an A/B copy of another commit, scripts/perf_bench.py --app)."""
+    (no build; an A/B copy of another commit, scripts/perf_bench.py --app). WIND_APP=path does the same
+    for any suite."""
+    app = app or os.environ.get("WIND_APP")
     os.makedirs(os.path.join(ROOT, "build"), exist_ok=True)
     take_screen()
     # WIND_ENGINE=draw runs any suite on the draw engine (started directly: no permission prompt).
