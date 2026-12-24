@@ -30,8 +30,10 @@ window), picks settings or onboarding mode, creates a frameless `WS_POPUP` with 
   taskbar menu; it draws nothing because `WM_NCCALCSIZE` removes the whole caption.
 - **Watchdog.** A 1 s timer closes Settings when Wind is gone. `ShouldCloseOnWindGone`
   (`src/config_ui/wind_watchdog.h`, pure) requires Wind to have been seen running first and two
-  consecutive misses. The probe is a Toolhelp process-name scan, because a mutex open or process
-  wait can be access-denied against a UIAccess process.
+  consecutive misses. The probe (`WindAlive`) is a zero-timeout wait on a `SYNCHRONIZE` handle to
+  Wind.exe, which Windows grants against the UIAccess process. The Toolhelp process-name scan runs
+  only to find the process: at first, after the handle signals (a restarted Wind), or when the open
+  fails.
 
 ```mermaid
 flowchart TD

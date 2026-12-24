@@ -244,6 +244,7 @@ struct Painter::Impl {
     UINT auroraW = 0, auroraH = 0;          // cache key (device px)
     Theme th;
     std::vector<BYTE> auroraBaked;          // this palette's header image when it needs baking
+    const PaletteMode* bakeWith = nullptr;  // bake auroraBaked with this at the first header draw
     float auroraOpacity = 1.f;              // the opacity to draw auroraPx at
 
     void fill(const D2D1_RECT_F& r, const D2D1_COLOR_F& c) { br->SetColor(c); rt->FillRectangle(r, br.Get()); }
@@ -358,6 +359,11 @@ struct Painter::Impl {
         rt->GetDpi(&dx, &dy);
         const UINT wDev = (UINT)(wDip * dx / 96.f + .5f), hDev = (UINT)(hDip * dy / 96.f + .5f);
         if (aurora && auroraW == wDev && auroraH == hDev) return true;
+        if (bakeWith) {
+            BakeAurora(g_s.aurora, *bakeWith, auroraBaked);
+            auroraPx = &auroraBaked;
+            bakeWith = nullptr;
+        }
         aurora.Reset();
         const double sc = (std::max)((double)wDev / g_s.aw, (double)hDev / g_s.ah);
         const UINT sw = (std::max)(wDev, (UINT)(g_s.aw * sc + .5)), sh = (std::max)(hDev, (UINT)(g_s.ah * sc + .5));
@@ -562,9 +568,9 @@ bool Painter::Init(ID2D1RenderTarget* rt, int palette) {
     const PaletteMode& pm = PaletteFor(palette);
     d_->auroraOpacity = d_->th.aurora;
     d_->auroraPx = &g_s.aurora;
+    d_->bakeWith = nullptr;
     if (!g_s.aurora.empty() && pm.tintA > 0.f) {
-        BakeAurora(g_s.aurora, pm, d_->auroraBaked);
-        d_->auroraPx = &d_->auroraBaked;
+        d_->bakeWith = &pm;   // lazily, in prepareAurora: the engine list never draws a header
         d_->auroraOpacity = 1.f;
     }
     return true;

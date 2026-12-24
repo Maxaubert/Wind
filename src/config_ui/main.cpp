@@ -79,7 +79,8 @@ static HWND g_hwnd = nullptr;
 // Only a Wind.exe in THIS Windows session counts: the single-instance mutex and quit event are
 // Local\, so another signed-in user's (or an RDP session's) Wind is not ours to wait for or launch
 // around.
-static bool WindRunning() {
+// pid (optional) receives the process id of the match.
+static bool WindRunning(DWORD* pid = nullptr) {
     bool found = false;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return false;
@@ -91,11 +92,30 @@ static bool WindRunning() {
             if (_wcsicmp(pe.szExeFile, L"Wind.exe") != 0) continue;
             DWORD s = 0;
             // A session we cannot determine counts as ours (the old machine-wide behaviour).
-            if (!haveSession || !ProcessIdToSessionId(pe.th32ProcessID, &s) || s == mySession) { found = true; break; }
+            if (!haveSession || !ProcessIdToSessionId(pe.th32ProcessID, &s) || s == mySession) {
+                if (pid) *pid = pe.th32ProcessID;
+                found = true;
+                break;
+            }
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
     return found;
+}
+// WindRunning for the watch timer (UI thread only): waits on a held process handle, and takes the
+// snapshot (about 11 ms of CPU with 650 processes) only when there is none, or when it signalled
+// (a restarted Wind is a new process). SYNCHRONIZE is granted against the UIAccess Wind.exe.
+static bool WindAlive() {
+    static HANDLE h = nullptr;
+    if (h) {
+        if (WaitForSingleObject(h, 0) == WAIT_TIMEOUT) return true;
+        CloseHandle(h);
+        h = nullptr;
+    }
+    DWORD pid = 0;
+    if (!WindRunning(&pid)) return false;
+    h = OpenProcess(SYNCHRONIZE, FALSE, pid);   // on failure the next poll takes a snapshot again
+    return true;
 }
 // Launch the magnifier that sits next to us (wind::LaunchWindExe). Returns false when Wind.exe is
 // missing or ShellExecuteW failed (<= 32). Relaunching while Wind is ALREADY running is how a model
@@ -518,9 +538,9 @@ static void HandleWebMessage(ICoreWebView2* wv, const std::wstring& jsonW) {
     }
 }
 // Poll for the magnifier's exit (Win+Esc, tray Quit, or a crash) and take this window down with
-// it: "the config window should not exist if the magnifier is offline". A poll rather than an event
-// because a crash never signals an event, and rather than a process handle wait because that needs
-// OpenProcess against a higher-integrity UIAccess process. <= 1s latency is imperceptible here.
+// it: "the config window should not exist if the magnifier is offline". A poll rather than the quit
+// event because a crash never signals an event. Each poll is a zero-timeout wait on Wind's process
+// handle (WindAlive). <= 1s latency is imperceptible here.
 static const UINT_PTR kWindWatchTimerId = 0xB100;
 static const UINT     kWindWatchPeriodMs = 1000;
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -675,7 +695,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_TIMER && w == kWindWatchTimerId) {
         static bool armed = false;
         static int  misses = 0;
-        if (wind::ShouldCloseOnWindGone(WindRunning(), armed, misses)) {
+        if (wind::ShouldCloseOnWindGone(WindAlive(), armed, misses)) {
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
         return 0;
