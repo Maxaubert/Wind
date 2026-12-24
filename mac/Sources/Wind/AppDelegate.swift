@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HIDGain.shared.restoreNow()
         Health.summary(); Health.event("quit"); Health.flush()
         Log.info("Wind quit")
+        Log.flush()                                  // lines wait up to 250 ms in memory
     }
 
     private func installSignalHandlers() {
@@ -471,6 +472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let text = try? String(contentsOf: Paths.command, encoding: .utf8) else { return }
         try? fm.removeItem(at: Paths.command)
         for line in text.split(separator: "\n") { CommandChannel.run(String(line), self) }
+        Log.flush()                                  // a script reads the log right after its command
         writeState()
     }
 

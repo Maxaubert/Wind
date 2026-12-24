@@ -1307,6 +1307,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             fputs("Wind: main thread stuck for 3 s with the draw overlay up; quitting\n", stderr)
             Health.event("hang", "main thread stuck 3 s with the overlay up; Wind quit itself")
             Health.flush()                              // the health queue never waits for main
+            Log.flush()                                 // nor does the log queue
             exit(3)
         }
         t.resume()
