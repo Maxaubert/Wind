@@ -67,6 +67,14 @@ final class ClearCursor: @unchecked Sendable {
         #endif
         return (250, 250)
     }()
+    /// The poll's sleep while its busy hide holds: nothing an app sets is seen then, and the only thing to catch is an
+    /// app switch showing the cursor through the hide (2026-12-24).
+    static let hiddenUs: UInt32 = {
+        #if WIND_TEST_CHANNEL
+        if let v = ProcessInfo.processInfo.environment["WIND_CLEAR_HIDDEN_US"].flatMap({ UInt32($0) }) { return v }
+        #endif
+        return 1000
+    }()
     private var shapeGen = 0
     private var ours: UInt32 = 0            // the seed of Wind's own transparent set
     private var beat = 0.0                  // main thread alive (a timer while active)
@@ -336,7 +344,7 @@ final class ClearCursor: @unchecked Sendable {
                 _ = ClearCursor.wake.wait(timeout: .now() + .microseconds(Int(ClearCursor.quietUs)))
                 ClearCursor.quietWaiting = false
             } else {
-                usleep(quick ? fast : slow)             // faster while an app is setting its cursor
+                usleep(hidden ? ClearCursor.hiddenUs : (quick ? fast : slow))   // faster while an app is setting its cursor
             }
             #if WIND_TEST_CHANNEL
             if ClearCursor.testFreeze { return true }
