@@ -705,6 +705,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         // An app set a new cursor (ClearCursor kept it): draw it this tick, not at the next 0.1 s check.
         if SkyLight.forceHidden && ClearCursor.shared.generation != cursorGen { shapeDue = true }
         lastTickAt = now
+        tickTookNet(now)
         lastPointer = p
         CATransaction.begin(); CATransaction.setDisableActions(true)
         // A new shape goes up in the same commit as its size and place, with no implicit animation:
@@ -1004,11 +1005,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 // While the zoom ticks, the next tick runs a pass for it (shown the tick after). A still
                 // view runs it here; so does a link that paused with this frame still unpassed.
                 if CACurrentMediaTime() - self.lastTickAt < 0.02 {
-                    let seq = self.captureSeq, arrived = CACurrentMediaTime()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
-                        guard self.visible, self.gpu, self.encodedSeq < seq, self.captureSeq == seq, self.lastTickAt < arrived else { return }
-                        self.presentNow()
-                    }
+                    self.netFrame = (self.captureSeq, CACurrentMediaTime()); self.armNet(CACurrentMediaTime() + 0.012)
                     return
                 }
                 Stall.time("present") { _ = self.presentNow() }
@@ -1020,11 +1017,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 self.pendingCapture = true
                 // Only if the link paused: this frame, still pending, and no tick since it arrived.
                 // (Committing whatever was pending put a newer frame up off-phase; review 2026-10-31.)
-                let arrived = CACurrentMediaTime(), seq = self.captureSeq
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
-                    guard self.pendingCapture, self.captureSeq == seq, self.lastTickAt < arrived, self.visible else { return }
-                    CATransaction.begin(); CATransaction.setDisableActions(true); self.showCapture(); CATransaction.commit()
-                }
+                self.netFrame = (self.captureSeq, CACurrentMediaTime()); self.armNet(CACurrentMediaTime() + 0.012)
                 return
             }
             self.pendingCapture = false
@@ -1167,6 +1160,67 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         return true
     }
 
+    // The safety net for a display link that pauses (the view stopped): a captured frame that waits for the
+    // next tick (netFrame: its captureSeq and arrival), or the pass a tick encoded for the next one to show
+    // (netFlight: its id and the tick's time), goes up 12 ms later if no tick came. One timer, re-armed, and
+    // disarmed by the tick that took them: an asyncAfter per frame and per pass was a main-thread wake each,
+    // nearly all of them finding the tick had already done it (2026-12-24: 110-250 fewer wakeups/s and 2-4 ms/s
+    // less on a steady pan; it still fires a few times per pan stop).
+    private var netFrame: (seq: Int, arrived: Double)?
+    private var netFlight: (id: Int, at: Double)?
+    private var netTimer: DispatchSourceTimer?
+    private var netDue = Double.infinity
+
+    private func armNet(_ due: Double) {
+        if netTimer == nil {
+            let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+            t.setEventHandler { [weak self] in self?.netFired() }
+            t.resume()
+            netTimer = t
+        }
+        guard due < netDue else { return }               // it fires earlier already, and re-arms for this then
+        netDue = due
+        netTimer?.schedule(deadline: .now() + max(0, due - CACurrentMediaTime()), repeating: .never, leeway: .microseconds(500))
+    }
+
+    /// A tick at `now` took whatever was waiting (the guards below would refuse it): no wake for it.
+    private func tickTookNet(_ now: Double) {
+        if let f = netFrame, f.arrived <= now { netFrame = nil }
+        if let g = netFlight, g.at < now { netFlight = nil }
+        if netFrame == nil && netFlight == nil && netDue < .infinity { netDue = .infinity; netTimer?.schedule(deadline: .distantFuture) }
+    }
+
+    private func netFired() {
+        netDue = .infinity
+        let now = CACurrentMediaTime()
+        if let f = netFrame, now >= f.arrived + 0.0115 {
+            netFrame = nil
+            if gpu {
+                if visible, encodedSeq < f.seq, captureSeq == f.seq, lastTickAt < f.arrived { presentNow() }
+            } else if pendingCapture, captureSeq == f.seq, lastTickAt < f.arrived, visible {
+                CATransaction.begin(); CATransaction.setDisableActions(true); showCapture(); CATransaction.commit()
+            }
+        }
+        if let g = netFlight, now >= g.at + 0.0115 {
+            netFlight = nil
+            if let f = inFlight, f.id == g.id, lastTickAt <= g.at, visible {
+                inFlight = nil
+                f.buffer.waitUntilCompleted()
+                if f.buffer.status != .completed { upscaleFailed("a pass failed") }
+                else {
+                    CATransaction.begin(); CATransaction.setDisableActions(true)
+                    show(f.drawable)
+                    drawnView = (f.drawn, f.uv)
+                    var d = f.drawn; d.pointer = lastPointer ?? d.pointer; d.shot = shot?.geom
+                    drawOverlay(d)
+                    CATransaction.commit()
+                }
+            }
+        }
+        let next = min(netFrame.map { $0.arrived + 0.012 } ?? .infinity, netFlight.map { $0.at + 0.012 } ?? .infinity)
+        if next < .infinity { armNet(next) }
+    }
+
     /// One tick with Wind's pass (inside the tick's transaction): show the pass the previous tick encoded,
     /// encode one for this tick if the view or the captured frame changed, and say what to draw on top.
     /// While the view moves the picture is one refresh behind, so the cursor, the selection and the
@@ -1197,18 +1251,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             inFlight = (dr, cb, now, uv, id)
             encodedView = uv; encodedSeq = captureSeq
             // The link can pause after this tick (the view stopped): show it anyway.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in
-                guard let self, let f = self.inFlight, f.id == id, self.lastTickAt <= at, self.visible else { return }
-                self.inFlight = nil
-                f.buffer.waitUntilCompleted()
-                guard f.buffer.status == .completed else { self.upscaleFailed("a pass failed"); return }
-                CATransaction.begin(); CATransaction.setDisableActions(true)
-                self.show(f.drawable)
-                self.drawnView = (f.drawn, f.uv)
-                var d = f.drawn; d.pointer = self.lastPointer ?? d.pointer; d.shot = self.shot?.geom
-                self.drawOverlay(d)
-                CATransaction.commit()
-            }
+            netFlight = (id, at); armNet(at + 0.012)
         }
         if let d = drawnView, d.uv != uv, let prev = prevTick { return Drawn(center: d.drawn.center, scale: d.drawn.scale, pointer: prev.pointer, crosshair: prev.crosshair, shot: (shot?.active ?? false) ? prev.shot : nil) }
         return now

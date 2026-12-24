@@ -1230,7 +1230,8 @@ smooth (per tick +0.10% at the start, 2.13% at full speed, 144 Hz, speed 1.75). 
   delivers a frame about every refresh (~140/s while anything on screen moves), and each was
   committed in its own main-queue `CATransaction` at a random phase. While the zoom ticks
   (a tick in the last 20 ms), a captured frame now waits for the tick and goes up in the drawn
-  cursor's commit; if no tick comes within 12 ms it is committed on its own.
+  cursor's commit; if no tick comes within 12 ms it is committed on its own. That safety net (and xBR's
+  for a pass left in flight) is one re-armed timer that the tick disarms, not an asyncAfter per frame.
 - **First zoom tick**: CGDisplayHideCursor, NSCursor.currentSystem and placeAbovePrompts each
   waited 2-8 ms on WindowServer when called right after `orderFrontRegardless`. Cursor shape and
   hiding now run before the order-in and placeAbovePrompts on a serial background queue; the
