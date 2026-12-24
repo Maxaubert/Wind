@@ -375,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if statusRefreshing { return }
         statusRefreshing = true
         AppDelegate.statusQueue.async {
-            let v = (screenRecording: CGPreflightScreenCaptureAccess(), loginItem: SMAppService.mainApp.status == .enabled)
+            let v = queueCPU("wind.status") { (screenRecording: CGPreflightScreenCaptureAccess(), loginItem: SMAppService.mainApp.status == .enabled) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.statusRefreshing = false
@@ -564,7 +564,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "health": ["leaks": Health.leaksSinceLaunch, "leaking": Health.leaking, "log": Health.url.path],
             "windCursor": mag.windCursorAt.map { [$0.x, $0.y] } ?? [],
             "cursorCovered": mag.cursorCovered ?? 0, "handedOver": DrawZoom.handedOver, "drawCapturing": DrawZoom.shared.capturing,
-            "drawHiddenFromCapture": DrawZoom.hiddenFromCapture, "drawFrames": DrawZoom.shared.frames,
+            "drawHiddenFromCapture": DrawZoom.hiddenFromCapture, "drawFrames": DrawZoom.shared.frames, "drawCapture": DrawZoom.shared.captureCounts, "moveEvents": MoveEventProbe.state, "queueCpuMs": QueueCPU.ms,
             "windCursorWindow": mag.windCursor.serverBounds.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? [],
             "cross": mag.crosshairAt.map { [$0.x, $0.y] } ?? [],
             "shot": shotState(),

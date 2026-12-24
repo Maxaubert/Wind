@@ -752,8 +752,9 @@ final class Magnifier {
         let session = zoomedSession
         coverBusy = true
         coverQueue.async { [weak self] in
-            let gone = covered.map { !(session && DrawZoom.windowOnScreen($0)) } ?? false
-            let above = panel.flatMap { WindCursor.windowAbove($0) }
+            let (gone, above) = queueCPU("wind.cover") {
+                (covered.map { !(session && DrawZoom.windowOnScreen($0)) } ?? false, panel.flatMap { WindCursor.windowAbove($0) })
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.coverBusy = false

@@ -259,6 +259,25 @@ enum SkyLight {
         _ = setConnProp?(cid, cid, "AlwaysOwnsCursor" as CFString, own ? kCFBooleanTrue : kCFBooleanFalse)
         ownsCursor = own
     }
+    #if WIND_TEST_CHANNEL
+    /// Test builds (`evprop owns|bg on|off`, `evprop mask`): flip the connection's cursor properties and read
+    /// its background event mask (`evprop setmask <hex>`, `evprop cursorset` sets the arrow), to see which one routes mouse moves to Wind (MoveEventProbe, 2026-12-24).
+    private typealias GetBgMaskFn = @convention(c) (Int32, UnsafeMutablePointer<UInt32>) -> Int32
+    private static let getBgMask = sym("SLSGetBackgroundEventMask", GetBgMaskFn.self)
+    private typealias SetBgMaskFn = @convention(c) (Int32, UInt32) -> Int32
+    private static let setBgMask = sym("SLSSetBackgroundEventMask", SetBgMaskFn.self)
+    static func testProp(_ w: [String]) {
+        if w.count > 1, w[0] == "setmask", let m = UInt32(w[1], radix: 16) { Log.info("evprop setmask -> \(setBgMask?(cid, m) ?? -1)") }
+        if w.count > 1, w[0] == "owns" {
+            _ = setConnProp?(cid, cid, "AlwaysOwnsCursor" as CFString, w[1] == "on" ? kCFBooleanTrue : kCFBooleanFalse)
+        } else if w.count > 1, w[0] == "bg" {
+            _ = setConnProp?(cid, cid, "SetsCursorInBackground" as CFString, w[1] == "on" ? kCFBooleanTrue : kCFBooleanFalse)
+        }
+        var m: UInt32 = 0
+        let r = getBgMask?(cid, &m) ?? -1
+        Log.info(String(format: "evprop %@: background event mask 0x%08x (err %d, owns flag %d)", w.joined(separator: " "), m, r, ownsCursor ? 1 : 0))
+    }
+    #endif
     /// Keep the flag while Wind hides the cursor or shows it transparent; drop it once neither.
     static func updateOwnsCursor() { setOwnsCursor(cursorHidden || ClearCursor.shared.isActive) }
 

@@ -168,7 +168,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             // then came 11-14 ms late (2026-10-31).
             if let n = window?.windowNumber {
                 DrawZoom.placeQueue.async {
-                    let ok = SkyLight.placeAbovePrompts(windowNumber: n)
+                    let ok = queueCPU("wind.draw.place") { SkyLight.placeAbovePrompts(windowNumber: n) }
                     DispatchQueue.main.async { DrawZoom.abovePrompts = ok }
                 }
             }
@@ -486,8 +486,10 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         promptReading = true
         let id = DrawZoom.handedOver ? handoverWindow : nil
         DrawZoom.promptQueue.async { [weak self] in
-            let waitedFor = id.map(DrawZoom.windowOnScreen) ?? false
-            let blocking = waitedFor ? nil : DrawZoom.blockingWindow()
+            let (waitedFor, blocking) = queueCPU("wind.draw.prompts") { () -> (Bool, (id: Int, above: Bool, lock: Bool)?) in
+                let w = id.map(DrawZoom.windowOnScreen) ?? false
+                return (w, w ? nil : DrawZoom.blockingWindow())
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.promptReading = false
@@ -940,6 +942,9 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     }
 
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
+        queueCPU("wind.draw.capture") { captured(s, sb, type) }
+    }
+    private func captured(_ s: SCStream, _ sb: CMSampleBuffer, _ type: SCStreamOutputType) {
         guard type == .screen,
               let att = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let st = att.first?[.status] as? Int, st == SCFrameStatus.complete.rawValue,
@@ -1209,8 +1214,27 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// 2026-11-03). Changes outside the view (a menu-bar item animating at 40 Hz) cost nothing either.
     private func changedInView(_ pb: CVPixelBuffer, dirty: [CGRect]?) -> (changed: Bool, view: CGRect?) {
         capLock.lock(); let view = capView, prev = capPrev; capPrev = pb; capLock.unlock()
-        return (changedInView(pb, prev: prev, view: view, dirty: dirty), view)
+        let changed = changedInView(pb, prev: prev, view: view, dirty: dirty)
+        #if WIND_TEST_CHANNEL
+        // Where the capture's frames come from (perf_bench, 2026-12-24): all of them, those marked dirty over
+        // the whole screen (the overlay's own commits), those with a dirty rect in the view, and the changed ones.
+        let w = Double(CVPixelBufferGetWidth(pb)), h = Double(CVPixelBufferGetHeight(pb))
+        let fullDirty = dirty?.contains { $0.width >= w - 1 && $0.height >= h - 1 } ?? false
+        let hits = view.map { v in dirty?.contains { !$0.intersection(v).isNull && !$0.intersection(v).isEmpty } ?? true } ?? true
+        capLock.lock()
+        capCounts[0] += 1; if fullDirty { capCounts[1] += 1 }; if hits { capCounts[2] += 1 }; if changed { capCounts[3] += 1 }
+        capLock.unlock()
+        #endif
+        return (changed, view)
     }
+    #if WIND_TEST_CHANNEL
+    nonisolated(unsafe) private var capCounts = [0, 0, 0, 0]
+    /// Capture frames since launch: all, full-screen dirty, dirty in the view, changed in the view.
+    var captureCounts: [String: Int] {
+        capLock.lock(); defer { capLock.unlock() }
+        return ["frames": capCounts[0], "fullDirty": capCounts[1], "hitsView": capCounts[2], "changed": capCounts[3]]
+    }
+    #endif
     private func changedInView(_ pb: CVPixelBuffer, prev: CVPixelBuffer?, view: CGRect?, dirty: [CGRect]?) -> Bool {
         guard let r0 = view, let dirty, let prev,
               CVPixelBufferGetWidth(prev) == CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(prev) == CVPixelBufferGetHeight(pb) else { return true }

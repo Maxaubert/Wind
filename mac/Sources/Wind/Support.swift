@@ -28,6 +28,25 @@ enum Paths {
     static let log = logDir.appendingPathComponent("wind.log")
 }
 
+/// CPU time of work on Wind's own queues. Test builds add it up per label (state.json `queueCpuMs`,
+/// scripts/perf_bench.py): their worker threads have no name, so a per-thread split cannot tell them
+/// apart (2026-12-24). The installed app just runs the body.
+@inline(__always) func queueCPU<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
+    #if WIND_TEST_CHANNEL
+    let t0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    defer { QueueCPU.add(label, clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t0) }
+    #endif
+    return try body()
+}
+#if WIND_TEST_CHANNEL
+enum QueueCPU {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var ns: [String: UInt64] = [:]
+    static func add(_ label: String, _ d: UInt64) { lock.lock(); ns[label, default: 0] += d; lock.unlock() }
+    static var ms: [String: Double] { lock.lock(); defer { lock.unlock() }; return ns.mapValues { Double($0) / 1e6 } }
+}
+#endif
+
 enum Log {
     static var level = 1
     private static let queue = DispatchQueue(label: "wind.log")
@@ -54,7 +73,7 @@ enum Log {
 
     private static func write(_ s: String) {
         let line = "\(fmt.string(from: Date())) \(s)\n"
-        queue.async { handle?.write(Data(line.utf8)) }
+        queue.async { queueCPU("wind.log") { handle?.write(Data(line.utf8)) } }
     }
 }
 

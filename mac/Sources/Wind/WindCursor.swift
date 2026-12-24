@@ -75,7 +75,7 @@ final class WindCursor {
                 }
             } else if ClearCursor.shared.generation != -1 {
                 // ClearCursor keeps the app's cursor: a cached object, read here at once.
-                if let r = WindCursor.readShape(ClearCursor.shared.shape()) { apply(r) }
+                if let r = queueCPU("wind.cursorshape") { WindCursor.readShape(ClearCursor.shared.shape()) } { apply(r) }
             } else {
                 // macOS's zoom: the read is a WindowServer copy of every cursor image (SLSCopyRegisteredCursorImages,
                 // 7 ms a read while panning, more than half the tick, 2026-12-23), so it goes off the main thread
