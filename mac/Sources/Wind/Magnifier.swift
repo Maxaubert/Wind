@@ -1376,6 +1376,7 @@ final class Magnifier {
 
     private func finishTick(_ l: CADisplayLink, _ tc: TickCtx) {
         let lv = tc.lv, locked = tc.locked, shotOn = tc.shotOn, moving = tc.moving, oi = tc.oi
+        Health.setContext(.init(engine: config.engine, cursor: config.cursor, level: lv, handover: config.handover))
         // A plain read after the writes, for the game-lock detector only (a held pointer is dragged
         // by Wind's writes). It is never used to measure the hand.
         let endPtr = Magnifier.pointer().map { Pt($0.x, $0.y) }

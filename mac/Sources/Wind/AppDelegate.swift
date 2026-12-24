@@ -59,6 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         resetSessionColour()
         loadConfig(force: true)
+        let c = mag.config                          // as loaded: the engine and cursor this run starts on
+        Health.event("launch", "version=\(Updater.current) pid=\(getpid()) engine=\(c.engine) cursor=\(c.cursor) handover=\(c.handover ? 1 : 0) scoreboard=\(SkyLight.hasScoreboard ? 1 : 0) macos=\(ProcessInfo.processInfo.operatingSystemVersionString.replacingOccurrences(of: " ", with: "_"))")
+        Health.start()
         mag.onQuitRequested = { NSApp.terminate(nil) }
         mag.onSessionStart = { [weak self] in self?.releaseSystemZoomOnZoomIn() }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.poll() }
@@ -124,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         mag.stop()
         HIDGain.shared.restoreNow()
+        Health.summary(); Health.event("quit"); Health.flush()
         Log.info("Wind quit")
     }
 
@@ -533,6 +537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "realCursorShown": SkyLight.realCursorVisible, "realCursorClear": ClearCursor.shared.isActive,
             "ownsCursor": SkyLight.ownsCursor,
             "clearCursorCounts": ClearCursor.shared.counts,
+            "health": ["leaks": Health.leaksSinceLaunch, "leaking": Health.leaking, "log": Health.url.path],
             "windCursor": mag.windCursorAt.map { [$0.x, $0.y] } ?? [],
             "cursorCovered": mag.cursorCovered ?? 0, "handedOver": DrawZoom.handedOver, "drawCapturing": DrawZoom.shared.capturing,
             "drawHiddenFromCapture": DrawZoom.hiddenFromCapture, "drawFrames": DrawZoom.shared.frames,

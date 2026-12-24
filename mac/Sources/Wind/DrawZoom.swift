@@ -54,6 +54,11 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// shows unmagnified, and the drawn cursor is under it: the real one comes back meanwhile (`lockUp`).
     nonisolated(unsafe) static var handoverAllowed = true
     private var lockUp = false
+    nonisolated(unsafe) private var drawnHidden = true   // the drawn cursor's hidden flag, for other threads
+    /// For a health event (main thread values read from the sampler: a snapshot, not exact).
+    var diagnostics: String {
+        "drawn=\(visible ? 1 : 0) frame=\(haveFrame ? 1 : 0) lockUp=\(lockUp ? 1 : 0) handedOver=\(DrawZoom.handedOver ? 1 : 0) drawsCursor=\(drawsCursor ? 1 : 0) drawnHidden=\(drawnHidden ? 1 : 0)"
+    }
     private var promptTimer: Timer?
     private var handoverWindow: Int?           // the window that made the engine hand over
     /// The handover's window when it is stacked above the overlay (a system alert, the lock screen): it is
@@ -389,7 +394,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     }()
 
     /// The session really is locked, whatever windows are up.
-    private static var screenLocked: Bool {
+    static var screenLocked: Bool {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 
@@ -496,6 +501,8 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private func setLockUp(_ on: Bool) {
         lockUp = on
         Log.info(on ? "draw engine: lock screen up, no handover: the real cursor shows" : "draw engine: lock screen gone, drawing the cursor again")
+        // MB25: the drawn cursor still showing while the real one is back means two pointers.
+        Health.event("lockup", on ? "on window=\(DrawZoom.windowDescription(handoverWindow).replacingOccurrences(of: " ", with: "_")) drawnCursorShown=\(cursorLayer.isHidden ? 0 : 1) screenLocked=\(DrawZoom.screenLocked ? 1 : 0)" : "off")
         if on {
             SkyLight.forceHidden = false
             SkyLight.restoreWanted()
@@ -578,6 +585,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// Switch the engine off for this run and let macOS's zoom take over.
     private func fail(_ why: String) {
         Log.error("draw engine: \(why); using macOS zoom until Wind restarts")
+        Health.event("engine-fail", "engine=\(DrawZoom.backdrop ? "backdrop" : "draw") why=\(why.replacingOccurrences(of: " ", with: "_"))")
         DrawZoom.failed = true
         hide()
         stopStream()
@@ -723,6 +731,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         if hideNow != cursorLayer.isHidden { Log.verbose("drawn cursor \(hideNow ? "hidden" : "shown") (pointer \(pointerHidden), lock \(lockHidden), shot \(shooting))") }
         #endif
         cursorLayer.isHidden = hideNow   // the selection's crosshair replaces it
+        drawnHidden = hideNow
         // The selection in the same commit as the cursor: the crosshair at the pointer the view was placed
         // for, the box's anchor where its desktop point is shown now. On xBR while the view moves that is
         // the tick of the picture on screen, as for the cursor: the selection as it is now, mapped with that
@@ -873,6 +882,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         // left a blank screen with no pointer until zoom-out).
         layout()
         Log.info("draw engine: display changed, \(DrawZoom.backdrop ? "backdrop resized" : "recapturing")")
+        Health.event("display", "changed visible=\(visible ? 1 : 0) backdrop=\(DrawZoom.backdrop ? 1 : 0) screens=\(NSScreen.screens.count)")
     }
 
     private func startStream() {
@@ -1004,6 +1014,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         DispatchQueue.main.async {
             guard self.stream === s else { return }
             Log.error("draw engine: capture stopped: \(error.localizedDescription)")
+            Health.event("capture", "stopped visible=\(self.visible ? 1 : 0) lockUp=\(self.lockUp ? 1 : 0) restarts=\(self.restarts) error=\(error.localizedDescription.replacingOccurrences(of: " ", with: "_"))")
             self.stopStream()
             guard self.visible, !self.lockUp else { return }    // setLockUp restarts it after the lock screen
             // "Keeps stopping" means stops close together, not three over a whole day (MB23).
@@ -1265,6 +1276,8 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         t.setEventHandler {
             guard DrawZoom.overlayUp, CACurrentMediaTime() - DrawZoom.beat > 3 else { return }
             fputs("Wind: main thread stuck for 3 s with the draw overlay up; quitting\n", stderr)
+            Health.event("hang", "main thread stuck 3 s with the overlay up; Wind quit itself")
+            Health.flush()                              // the health queue never waits for main
             exit(3)
         }
         t.resume()

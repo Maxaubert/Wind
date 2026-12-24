@@ -74,6 +74,17 @@ enum CommandChannel {
         case "updatefeed":
             if w.count > 2 { Updater.testFeed = w[1]; Updater.testBase = w[2] } else { Updater.testFeed = nil; Updater.testBase = nil }
         case "updateteam": Updater.testTeam = w.count > 1 && w[1] != "off" ? w[1] : nil
+        case "leaktest":                                // leaktest on|off|glimpse <ms>: a real cursor leak (health_truth)
+            func leak(_ on: Bool) {
+                if ClearCursor.shared.isActive || ClearCursor.testFreeze { ClearCursor.shared.testLeak(on); return }
+                if on && SkyLight.forceHidden { SkyLight.testNoRehide = true; CGDisplayShowCursor(CGMainDisplayID()) }
+                else if !on { SkyLight.testNoRehide = false }   // the next frame hides it again
+            }
+            if w.count > 2, w[1] == "glimpse", let ms = Double(w[2]) {
+                leak(true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000) { leak(false) }
+            } else { leak(w.count > 1 && w[1] == "on") }
+        case "healthsummary": Health.summary()
         case "drawshare": DrawZoom.shared.setHiddenFromCapture(w.count < 2 || w[1] != "shown")
         case "login": app.perform(Selector(("toggleLogin")))
         case "fixzoom": app.perform(Selector(("turnOffSystemZoom")))
