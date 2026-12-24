@@ -3,6 +3,14 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version. See `docs/architecture/11-build-test-release.md`.
 
+## 0.35.2
+
+- Wind uses far less processor time, also when you are not zoomed in.
+- Panning with the Wind cursor (Mouse tracking = Wind) costs about half as much processor time.
+- Following the text cursor is lighter: Wind checks other programs less often when you are not typing.
+- If you zoom with the mouse only, Wind no longer listens in on every key press, which could make games stutter.
+- Settings and the zoom keys you share with a game use less processor time in the background.
+
 ## 0.35.1
 
 - The update panel's shared code now also serves Wind for Mac's in-app update. Nothing changes on screen.
