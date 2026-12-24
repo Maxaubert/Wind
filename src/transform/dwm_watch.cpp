@@ -30,6 +30,14 @@ unsigned long FindDwmPid(DWORD session) {
     WTSFreeMemory(list);
     return pid;
 }
+
+// The cheap hint for DwmScanNeeded: sends no message and opens no handle to dwm.exe.
+DWORD DwmWindowPid() {
+    HWND h = FindWindowW(L"Dwm", nullptr);
+    DWORD pid = 0;
+    if (h) GetWindowThreadProcessId(h, &pid);
+    return pid;
+}
 }  // namespace
 
 void StartDwmWatch() {
@@ -44,6 +52,7 @@ void StartDwmWatch() {
         for (;;) {
             // The stop event doubles as the 1 s poll interval: Wind exit ends the thread at once.
             if (WaitForSingleObject(g_stop, 1000) == WAIT_OBJECT_0) break;
+            if (!DwmScanNeeded(last, DwmWindowPid())) continue;
             const unsigned long pid = FindDwmPid(session);
             if (DwmRestarted(last, pid)) {
                 const unsigned long gen = g_gen.fetch_add(1, std::memory_order_release) + 1;

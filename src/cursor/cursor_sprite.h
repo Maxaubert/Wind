@@ -60,6 +60,7 @@ private:
     SpriteLayer layer_ = SpriteLayer::Low;
     void renderMaskShape();
     void renderCrosshair();
+    void place(int x, int y);          // move hwnd_'s top-left corner there, skipped when unchanged
     bool displaced() const;            // a visible, overlapping window sits above us in z-order
     static const int kSize = 64;       // base (1x) logical canvas; buffers are kSize * scale_
     int shapeSize_ = kSize;            // the cursor shape's canvas: grows with the pointer (FitSpriteShape)
@@ -74,6 +75,8 @@ private:
     int     hotX_ = 0, hotY_ = 0;      // in FINAL (scaled) sprite pixels
     int     lastTargetX_ = 0, lastTargetY_ = 0;   // last moveTo target (hotspot-independent)
     bool    haveTarget_ = false;
+    HWND    placedHwnd_ = nullptr;     // the window place() last moved, null = place again
+    int     placedX_ = 0, placedY_ = 0;
     // Render scale, always 1: the sprite lives in desktop space and DWM's fullscreen transform
     // magnifies it with the content, so it already grows with the zoom (issue #253). The old
     // setScale() that re-rendered it larger was never wired up and was removed (issue #274).
