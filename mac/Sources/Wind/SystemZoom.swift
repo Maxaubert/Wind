@@ -11,18 +11,20 @@ import AppKit
 enum SystemZoom {
     private static let domain = "com.apple.universalaccess" as CFString
 
-    private static func bool(_ key: String, _ domain: CFString = domain) -> Bool? {
-        CFPreferencesAppSynchronize(domain)
+    private static func bool(_ key: String, _ domain: CFString = domain, sync: Bool = true) -> Bool? {
+        if sync { CFPreferencesAppSynchronize(domain) }
         guard let v = CFPreferencesCopyAppValue(key as CFString, domain) else { return nil }
         return (v as? NSNumber)?.boolValue
     }
 
     /// The macOS Zoom shortcuts that are switched on, as their Settings labels.
+    /// One sync for the three keys (each read synced the domain again, 2026-12-24).
     static func shortcutsOn() -> [String] {
         var on: [String] = []
-        if bool("closeViewHotkeysEnabled") == true { on.append(keyboardLabel) }
-        if bool("closeViewScrollWheelToggle") == true { on.append(scrollLabel) }
-        if bool("closeViewTrackpadGestureZoomEnabled") == true { on.append(trackpadLabel) }
+        CFPreferencesAppSynchronize(domain)
+        if bool("closeViewHotkeysEnabled", sync: false) == true { on.append(keyboardLabel) }
+        if bool("closeViewScrollWheelToggle", sync: false) == true { on.append(scrollLabel) }
+        if bool("closeViewTrackpadGestureZoomEnabled", sync: false) == true { on.append(trackpadLabel) }
         return on
     }
 

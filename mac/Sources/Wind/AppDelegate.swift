@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let mag = Magnifier()
     private var statusItem: NSStatusItem!
     private var pollTimer: Timer?
-    private var configMTime: Date?
+    private var configMTime: ConfigStamp?
     private var started = false
     private var signalSources: [DispatchSourceSignal] = []
     /// The command channel lets any process running as this user drive Wind's Accessibility-backed
@@ -238,12 +238,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// config.json's modification time, size and inode (an atomic replace gets a new one), or nil when it is
+    /// missing. One stat(): the poll's fileExists + attributesOfItem, 4 times a second, also looked up the
+    /// user's home folder each time (getpwuid_r; 4-7 samples in idle profiles, 2026-12-24).
+    private static func configStamp() -> ConfigStamp? {
+        var st = stat()
+        guard stat(Paths.config.path, &st) == 0 else { return nil }
+        return ConfigStamp(sec: st.st_mtimespec.tv_sec, nsec: st.st_mtimespec.tv_nsec, size: st.st_size, inode: st.st_ino)
+    }
+    struct ConfigStamp: Equatable { var sec: Int, nsec: Int, size: Int64, inode: UInt64 }
+
     private func loadConfig(force: Bool) {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: Paths.config.path) {
+        var m = AppDelegate.configStamp()
+        if m == nil {
             try? Config().encoded().write(to: Paths.config, options: .atomic)
+            m = AppDelegate.configStamp()
         }
-        let m = (try? fm.attributesOfItem(atPath: Paths.config.path))?[.modificationDate] as? Date
         if !force && m == configMTime { return }
         configMTime = m
         do {
@@ -277,7 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         try? c.encoded().write(to: Paths.config, options: .atomic)   // a reader never sees half a file
         loadConfig(force: true)
-        configMTime = (try? FileManager.default.attributesOfItem(atPath: Paths.config.path))?[.modificationDate] as? Date
+        configMTime = AppDelegate.configStamp()
     }
 
     // MARK: menu bar icon, panel and menu
