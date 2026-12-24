@@ -60,3 +60,12 @@ TEST_CASE("fresh drain: 100 ms for the first frame, then 12 ms of draining") {
     CHECK(FreshDrainContinue(true, 50.0, 11.9));   // the first-frame budget no longer applies
     CHECK_FALSE(FreshDrainContinue(true, 20.0, 12.0));   // fast panel: frames keep coming, stop anyway
 }
+
+TEST_CASE("first-frame wait: 25 ms steps, cut to what is left of the 100 ms budget") {
+    CHECK(FirstFrameWaitMs(0.0) == 25);
+    CHECK(FirstFrameWaitMs(75.0) == 25);
+    CHECK(FirstFrameWaitMs(80.0) == 20);
+    CHECK(FirstFrameWaitMs(99.5) == 1);
+    CHECK(FirstFrameWaitMs(100.0) == 1);
+    CHECK(FirstFrameWaitMs(130.0) == 1);
+}

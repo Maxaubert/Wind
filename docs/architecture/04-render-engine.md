@@ -118,9 +118,14 @@ flowchart TD
   `WAIT_TIMEOUT` and the engine re-pans its cached copy (`desktopCopy`); an 8 ms wait here once
   stalled every pan frame. A frame with `LastPresentTime == 0` is pointer-only and copies nothing,
   because the cursor comes from `GetCursorInfo`.
+- **The duplication exists only during a render session.** DWM services a live one, and it takes one
+  of the output's limited slots from recorders. `buildDeviceResources` creates one as a probe (missing
+  output, HDR diagnostics), and `initialize` and `recoverDeviceLost` drop it again
+  (`invalidateCapture()`); zoom-out drops the session's own. `capture()` creates it on demand.
 - **Fresh grabs** (zoom-in, `invalidateCapture()`) drain to the latest frame, not the first: the
   first frame after recreating a duplication can be a transitional composite, which flashed the
-  window underneath. Bounded at 100 ms until the first frame is copied, then ~3 ms per attempt and
+  window underneath. Bounded at 100 ms until the first frame is copied
+  (`FirstFrameWaitMs` cuts the last 25 ms wait to what is left), then ~3 ms per attempt and
   12 ms of draining (`FreshDrainContinue`, `src/render/capture_policy.h`): a 360-500 Hz panel
   delivers a frame inside every wait, which once ran all 40 attempts.
 - **A duplication that cannot be created** (secure desktop, recorders holding the output's

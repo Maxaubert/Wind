@@ -21,9 +21,12 @@ void ColorFilterController::apply(const ColorMatrix& want, bool needOwnHold) {
     // and we held none), whatever we applied is gone with it.
     if (!MagApiAlive()) applied_ = false;
     if (identity) needOwnHold = false;
-    if (needOwnHold && !holding_) {
+    // A failed MagInitialize is retried at 4 Hz. With the runtime already up the acquire is only a
+    // refcount, and waiting would drop the filter at zoom-out.
+    if (needOwnHold && !holding_ && (MagApiAlive() || GetTickCount64() >= acquireRetryMs_)) {
         holding_ = MagApiAcquire();
         if (holding_) applied_ = false;   // possibly a fresh runtime: re-apply
+        else acquireRetryMs_ = GetTickCount64() + 250;
     }
     if (!MagApiAlive()) {
         // Nothing to write into yet (zoomed, before the engine's first write builds its context).
@@ -34,8 +37,13 @@ void ColorFilterController::apply(const ColorMatrix& want, bool needOwnHold) {
     if (!alreadyThere) {
         const bool ok = WriteEffect(want);
         if (ok) { lastApplied_ = want; applied_ = true; }
-        wind::Log(ok ? wind::LogLevel::Info : wind::LogLevel::Warn, "color", "effect %s (%s)",
-                  identity ? "cleared" : "applied", ok ? "ok" : "FAILED");
+        // The write itself is retried every tick (it also carries the MPO guard); only the log is not.
+        if (ok || !writeFailed_)
+            wind::Log(ok ? wind::LogLevel::Info : wind::LogLevel::Warn, "color", "effect %s (%s)",
+                      identity ? "cleared" : "applied", ok ? "ok" : "FAILED");
+        writeFailed_ = !ok;
+    } else {
+        writeFailed_ = false;
     }
     if (!needOwnHold && holding_) {
         // Identity went out above before we let go, so releasing cannot strand a filtered screen.

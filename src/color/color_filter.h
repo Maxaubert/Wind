@@ -20,5 +20,7 @@ private:
     bool holding_ = false;
     bool applied_ = false;          // lastApplied_ is live in the current runtime
     ColorMatrix lastApplied_{};
+    bool writeFailed_ = false;      // the last effect write failed: log only the first of a streak
+    unsigned long long acquireRetryMs_ = 0;   // no MagInitialize retry before this tick count
 };
 }  // namespace wind
