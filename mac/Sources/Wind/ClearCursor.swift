@@ -308,7 +308,10 @@ final class ClearCursor: @unchecked Sendable {
         lock.lock(); var last = ours; lock.unlock()     // 0 (start's set raced with an app's): look at once
         var quick = false, hidden = false
         let (slow, fast) = ClearCursor.pollUs
-        while true {
+        // Each pass in its own pool: this thread has no run loop, so the autoreleased cursors and images of every read
+        // (NSCursor.currentSystem, its image's pixels) stayed until the session ended. Over Chrome, whose sets the poll
+        // reads about 240 times a second while panning, Wind's footprint grew from 16 MB to 2.1 GB in 20 s (2026-12-24).
+        while autoreleasepool(invoking: { () -> Bool in
             let t = CACurrentMediaTime()
             lock.lock(); let calm = t - lastForeign > 2 && t >= busyUntil && !stalled; lock.unlock()
             if calm && !hidden && t - ClearCursor.lastInput > ClearCursor.quietAfter && ClearCursor.quietUs > slow {
@@ -319,10 +322,10 @@ final class ClearCursor: @unchecked Sendable {
                 usleep(quick ? fast : slow)             // faster while an app is setting its cursor
             }
             #if WIND_TEST_CHANNEL
-            if ClearCursor.testFreeze { continue }
+            if ClearCursor.testFreeze { return true }
             #endif
             lock.lock()
-            guard active, session == s else { lock.unlock(); return }
+            guard active, session == s else { lock.unlock(); return false }
             let now = CACurrentMediaTime()
             quick = now - lastForeign < 2
             let stale = now - beat > 1.5
@@ -338,12 +341,12 @@ final class ClearCursor: @unchecked Sendable {
             if stale {
                 // Wind's main thread is stuck: show the app's cursor until it is back.
                 if !wasStalled { (app ?? NSCursor.arrow).set(); Health.event("clear-stall", "main thread quiet 1.5 s, the app's cursor shown") }
-                continue
+                return true
             }
             let seed = SkyLight.cursorSeed
-            if seed == last && !wasStalled { continue }
+            if seed == last && !wasStalled { return true }
             last = seed
-            if seed == mine && !wasStalled { continue }
+            if seed == mine && !wasStalled { return true }
             // Someone else set the cursor (or Wind's own set raced with it): keep theirs as the shape.
             lock.lock(); foreignCount += 1; lastForeign = now; lock.unlock()
             // Hidden first, then read: reading the app's cursor (its image, a WindowServer round trip) took
@@ -353,7 +356,7 @@ final class ClearCursor: @unchecked Sendable {
             defer { if flash { quickShow() } }
             let current = NSCursor.currentSystem
             if let c = current, !isClear(c) {
-                guard setClear(session: s) else { return }   // first: the app's cursor is on screen until then
+                guard setClear(session: s) else { return false }   // first: the app's cursor is on screen until then
                 let key = c.image.cursorKey             // pixels: same size and hotspot can be another cursor
                 lock.lock()
                 resetCount += 1; last = ours
@@ -364,19 +367,20 @@ final class ClearCursor: @unchecked Sendable {
                     } else { appCursor = c; appKey = key; shapeGen += 1 }
                 }
                 lock.unlock()
-                continue
+                return true
             } else if current != nil && !wasStalled {
                 lock.lock(); ours = seed; lock.unlock()   // it is Wind's own transparent cursor
-                continue
+                return true
             }
             // Unreadable (nil): taking it as Wind's own left an app's cursor visible beside the drawn one until
             // the next set (MB32, a candidate for the small dot). Set the transparent one again instead.
             if current == nil { lock.lock(); nilReads += 1; lock.unlock() }
-            guard setClear(session: s) else { return }
+            guard setClear(session: s) else { return false }
             // setClear's own read-back was nil too (ours 0): take the seed of that set as Wind's, or every poll
             // would see it as an app's and set again, 4000 times a second while reads stay nil.
             let after = current == nil ? SkyLight.cursorSeed : 0
             lock.lock(); resetCount += 1; if current == nil && ours == 0 && session == s { ours = after }; last = ours; lock.unlock()
-        }
+            return true
+        }) {}
     }
 }
