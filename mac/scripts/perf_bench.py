@@ -92,6 +92,7 @@ ap.add_argument("--speed", type=int, default=1500, help="steady pans: counts/s a
 ap.add_argument("--app", help="run this test build instead of building build/test/Wind.app (A/B)")
 ap.add_argument("--evcount", action="store_true", help="count mouse-moved NSEvents (test-build monitor, adds its own cost)")
 ap.add_argument("--workloads", default="idle-1x,moving-1x,zoomed-still,zoomed-pan")
+ap.add_argument("--front", type=int, help="bring this process (pid) to the front after each launch: pan over it (e.g. a throwaway Chrome)")
 a = ap.parse_args()
 os.environ["WIND_DRAW_CAPTURABLE"] = str(a.capturable)
 WL = a.workloads.split(",")
@@ -105,6 +106,8 @@ for engine in a.engines.split(","):
     if vm is None:
         vm = subprocess.Popen(["sudo", VM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         assert vm.stdout.readline().strip() == "ready", "vmouse not ready"
+    if a.front:
+        subprocess.run(["osascript", "-e", f'tell application "System Events" to set frontmost of (first process whose unix id is {a.front}) to true'], check=True)
     time.sleep(1.5)
     st = ctl("state"); pid = st["pid"]
     assert engine != "draw" or st.get("drawHiddenFromCapture") == (a.capturable == 0), "capture state not as asked"
@@ -125,6 +128,10 @@ for engine in a.engines.split(","):
         q0, q1 = s0.get("queueCpuMs", {}), s1.get("queueCpuMs", {})
         res["queues"] = {k: round((v - q0.get(k, 0)) / dt, 1) for k, v in sorted(q1.items(), key=lambda kv: -(kv[1] - q0.get(kv[0], 0)))
                          if (v - q0.get(k, 0)) / dt >= 0.05}
+        # ClearCursor's poll (Backdrop, Render): app sets seen and transparent re-sets per second, and the busy hide's counts.
+        for key in ("clearCursorCounts", "clearCursorPoll"):
+            c0, c1 = s0.get(key) or [], s1.get(key) or []
+            if c1 and len(c0) == len(c1): res[key + "PerS"] = [round((y - x) / dt, 1) for x, y in zip(c0, c1)]
         if engine == "draw" and "drawCapture" in s1 and "drawCapture" in s0:
             res["capturePerS"] = {k: round((s1["drawCapture"][k] - s0["drawCapture"].get(k, 0)) / dt, 1) for k in s1["drawCapture"]}
         if a.evcount and "moveEvents" in s1:
@@ -138,6 +145,8 @@ for engine in a.engines.split(","):
         print(f"{'':26s} threads: {top}", flush=True)
         if res["queues"]: print(f"{'':26s} queues (in threads' other): " + "  ".join(f"{k}={v}" for k, v in res["queues"].items()), flush=True)
         if "capturePerS" in res: print(f"{'':26s} capture/s: {res['capturePerS']}", flush=True)
+        if "clearCursorCountsPerS" in res: print(f"{'':26s} clear cursor/s (app sets, re-sets, own, nil, refused, nilback): {res['clearCursorCountsPerS']}"
+                                                  + (f"  poll (hidden looks, skipped, probes, shownAnyway): {res['clearCursorPollPerS']}" if "clearCursorPollPerS" in res else ""), flush=True)
         if "moveEventsPerS" in res: print(f"{'':26s} move NSEvents/s: {res['moveEventsPerS']}", flush=True)
 
     def legacy_pan():
