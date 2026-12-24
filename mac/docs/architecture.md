@@ -943,8 +943,13 @@ through) and macOS zoom itself are not involved (research/wind-mac/re/2026-11-02
   last session made the next arrow a "repeat" and a first-frame I-beam stuck until zoom-out, owner
   2026-11-07): for 0.5 s after each such set the poll thread also hides the real cursor, which no
   set shows through. It hides on that thread with its own balanced hide count (per process): on the main
-  thread each hide stopped the tick 10-30 ms. The poll keeps re-setting the transparent image meanwhile:
-  an app switch force-shows even a hidden cursor (the poll re-hides it). Hover arriving during the hide is ignored, and
+  thread each hide stopped the tick 10-30 ms. Under the hide the poll no longer answers each repeat with a
+  transparent set (2026-12-24): that set moved the seed and invited the next repeat, about 237 reads and sets a
+  second panning over Chrome (Backdrop pan@125 85 -> 55 ms/s, Render 130 -> 99). The real cursor keeps the app's
+  image meanwhile, so it is set transparent before the hide ends, when an app switch force-shows even a hidden
+  cursor (the poll re-hides it), and every 0.1 s as a probe that lets one repeat through to keep the hide going.
+  The poll thread drains an autorelease pool every pass: without one each read's cursor and image stayed until
+  zoom-out (2.1 GB after 20 s of panning over Chrome). Hover arriving during the hide is ignored, and
   with the hand still nothing looks again (owner 2026-11-04: a banner's close button only after a zoom), so the end of the
   hide posts a mouse move of no distance (`recheckHover`; `churn_truth.py` "arriving and stopping"). `scripts/churn_truth.py`, 1 ms outside
   sampler at 3x: `tools/cursorchurn` 3.92% -> 0.05-0.08%, the real ChatGPT window 0.98% -> 0.08% (the first
