@@ -67,8 +67,8 @@ final class Upscaler: @unchecked Sendable {
 
     /// The colour space the captured frames carry (the display's), for the CAMetalLayer: without it Core
     /// Animation takes the pass's output for sRGB and converts it (desaturated, brownish; prototype 2026-11-03).
-    static func colorSpace(of s: IOSurface) -> CGColorSpace? {
-        guard let v = IOSurfaceCopyValue(unsafeBitCast(s, to: IOSurfaceRef.self), "IOSurfaceColorSpace" as CFString) else { return nil }
+    /// `v` is a surface's IOSurfaceColorSpace value (DrawZoom keeps it before it takes it off the surface).
+    static func colorSpace(value v: CFTypeRef) -> CGColorSpace? {
         if CFGetTypeID(v) == CFDataGetTypeID() { return CGColorSpace(iccData: v as! CFData) }
         if CFGetTypeID(v) == CFStringGetTypeID() { return CGColorSpace(name: v as! CFString) }
         return nil

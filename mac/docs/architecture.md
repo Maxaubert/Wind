@@ -1153,7 +1153,11 @@ does not touch Render.
   Nearest, logged once). Each pass reads the captured IOSurface for the current view and writes a
   screen-sized drawable of a `CAMetalLayer` (`presentsWithTransaction`) that replaces the image layer.
   The drawable carries the capture's `IOSurfaceColorSpace`, or Core Animation converts it as sRGB
-  (desaturated).
+  (desaturated). The capture queue keeps that value once and takes it off each surface: as the image
+  layer's contents, a surface tagged with the display's ICC profile had it parsed again at every swap
+  (8-9 ms/s of main on a 125 Hz pan), and an untagged one shows unconverted, the same pixels. A named
+  space for the capture (`colorSpaceName` Display P3) is no fix: the display has no name, and the
+  round trip was off by 2 levels on 14% of the colour patches.
 - **One refresh behind, never a wait**: a tick encodes the pass for its view and presents the pass the
   previous tick encoded (waited for only if the GPU is late: 0-38 ticks in a 1.5 s pan). While the view
   moves, the drawn cursor, Wind's screenshot selection and Inspect's crosshair are drawn with the view

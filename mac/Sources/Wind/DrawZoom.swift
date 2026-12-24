@@ -943,6 +943,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     private static let statusKey = SCStreamFrameInfo.status.rawValue as NSString
     private static let dirtyKey = SCStreamFrameInfo.dirtyRects.rawValue as NSString
+    private static let colorSpaceKey = "IOSurfaceColorSpace" as CFString
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
         queueCPU("wind.draw.capture") { captured(s, sb, type) }
     }
@@ -955,6 +956,19 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         let info = unsafeBitCast(raw, to: NSDictionary.self)
         guard let st = info[DrawZoom.statusKey] as? NSNumber, st.intValue == SCFrameStatus.complete.rawValue,
               let pb = CMSampleBufferGetImageBuffer(sb), let surf = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue() else { return }
+        // The capture's colour space comes as the display's ICC profile on every surface. As layer contents, Core
+        // Animation parsed it again at each swap (ColorSyncProfileCreate under the commit: 8-9 ms/s of main on a
+        // Render pan at 125 Hz, 2026-12-24). It is kept once here (the xBR drawable carries it) and taken off
+        // the surface: untagged, Core Animation shows it unconverted, as for the display's own profile (8 pt
+        // patches of Display P3 colours at 2x matched the 1x screen the same, 1380 of them; a Display P3
+        // tagged capture was off by 2 on 192).
+        let sref = unsafeBitCast(surf, to: IOSurfaceRef.self)
+        if let v = IOSurfaceCopyValue(sref, DrawZoom.colorSpaceKey) {
+            capLock.lock()
+            if capColorSpaceValue.map({ !CFEqual($0, v) }) ?? true { capColorSpaceValue = v; capColorSpace = Upscaler.colorSpace(value: v) }
+            capLock.unlock()
+            IOSurfaceRemoveValue(sref, DrawZoom.colorSpaceKey)
+        }
         // Wind's pass runs only for a change in the view (on this queue, before the main thread sees it).
         let dirty: [CGRect]? = (info[DrawZoom.dirtyKey] as? NSArray).map { a in
             var out: [CGRect] = []; out.reserveCapacity(a.count)
@@ -1205,6 +1219,9 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private let capLock = NSLock()
     nonisolated(unsafe) private var capView: CGRect?
     nonisolated(unsafe) private var capPrev: CVPixelBuffer?
+    // The capture's colour space (from the surfaces' IOSurfaceColorSpace before it is taken off), for the xBR drawable.
+    nonisolated(unsafe) private var capColorSpaceValue: CFTypeRef?
+    nonisolated(unsafe) private var capColorSpace: CGColorSpace?
 
     /// Main thread: where the view is, for changedInView (nil: every frame counts).
     private func publishCapView(_ uv: Upscaler.View?, size: CGSize, px: Double) {
@@ -1269,13 +1286,14 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         if metal.device !== u.device { metal.device = u.device }
         let size = CGSize(width: src.width, height: src.height)
         if metal.drawableSize != size { metal.drawableSize = size }
-        if metalColorSpaceSet !== src {                  // checked once per capture surface (a handful cycle)
-            metalColorSpaceSet = src
-            if let cs = Upscaler.colorSpace(of: src), metal.colorspace != cs { metal.colorspace = cs }
+        capLock.lock(); let cs = capColorSpace; capLock.unlock()
+        if let cs, metalColorSpaceSet !== cs {          // the capture's own, kept as it came (captured())
+            metalColorSpaceSet = cs
+            if metal.colorspace != cs { metal.colorspace = cs }
         }
         return Stall.time("drawable") { metal.nextDrawable() }
     }
-    private var metalColorSpaceSet: IOSurface?
+    private var metalColorSpaceSet: CGColorSpace?
 
     /// Puts a finished pass on screen (inside the caller's transaction): the Metal layer replaces the image layer.
     /// A CAMetalLayer drawable, presented with the transaction: a new IOSurface as the image layer's contents
