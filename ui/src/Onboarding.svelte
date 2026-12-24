@@ -132,11 +132,11 @@
   .windsvg { position: absolute; inset: 0; width: 236px; height: 140px; color: var(--fg2); }
   .step.show .windsvg { animation: trailsOut .9s ease-out .85s forwards; }
   .wln { fill: none; stroke: url(#windgrad); stroke-linecap: round; stroke-dasharray: 26 200; }
-  .wln.l1 { stroke-width: 2.6; animation: windTrail 3.2s linear infinite; }
-  .wln.l2 { stroke-width: 2.2; animation: windTrail 4.2s linear .7s infinite; }
-  .wln.l3 { stroke-width: 3;   animation: windTrail 3.6s linear 1.3s infinite; }
-  .wln.l4 { stroke-width: 2;   animation: windTrail 4.7s linear .3s infinite; }
-  .wln.l5 { stroke-width: 2.4; animation: windTrail 3.9s linear 1.9s infinite; }
+  .wln.l1 { stroke-width: 2.6; animation: windTrail 3.2s linear; }
+  .wln.l2 { stroke-width: 2.2; animation: windTrail 4.2s linear .7s; }
+  .wln.l3 { stroke-width: 3;   animation: windTrail 3.6s linear 1.3s; }
+  .wln.l4 { stroke-width: 2;   animation: windTrail 4.7s linear .3s; }
+  .wln.l5 { stroke-width: 2.4; animation: windTrail 3.9s linear 1.9s; }
   @keyframes windTrail { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -226; } }
   @keyframes trailsOut { to { opacity: 0; } }
   .logosvg { position: relative; z-index: 1; width: 84px; height: 84px; color: var(--fg); opacity: 0; }

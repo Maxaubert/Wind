@@ -88,6 +88,9 @@ public:
     bool keyBindMatches(int vk, int heldMods) const;
     // Whether vk is one of the configured (non-forbidden) keyboard binds: decides tracking.
     bool isBoundKey(int vk) const;
+    // Whether any (non-forbidden) keyboard bind exists. False = the keyboard hook is off by design,
+    // not failed (#660).
+    bool anyKeyBind() const;
     // Physical down-state of a keyboard key, as tracked by the keyboard hook. This is the authority
     // when kbHookActive() (a swallowed key never shows in GetAsyncKeyState), so main reads it instead
     // of polling. Returns false for out-of-range vk.
@@ -108,8 +111,8 @@ public:
     // Hook-thread event-time stamps (KBDLLHOOKSTRUCT / MSLLHOOKSTRUCT .time) consumed by the guards.
     void noteHookKeyDown(int vk, uint32_t eventTimeMs);
     void noteHookButtonDown(int xbuttonId, uint32_t eventTimeMs);
-    // True once the LL KEYBOARD hook is installed. When false (install failed or WIND_NOHOOK), main
-    // must fall back to GetAsyncKeyState and no keyboard swallowing happens.
+    // True once the LL KEYBOARD hook is installed. When false (no keyboard bind, appShareKeys, install
+    // failed or WIND_NOHOOK), main must fall back to GetAsyncKeyState and no keyboard swallowing happens.
     bool kbHookActive() const { return kbHookActive_.load(std::memory_order_relaxed); }
     // --- LL keyboard hook watchdog (issue #156) ------------------------------------------------
     // Windows SILENTLY evicts a low-level hook whose callback misses LowLevelHooksTimeout. There is
@@ -125,9 +128,9 @@ public:
     // once - then asks the hook thread to re-install (a hook must be installed by the thread that
     // pumps it, so this posts rather than calling SetWindowsHookEx here).
     void requestKbHookReinstall();
-    // Hook thread -> publish the new installed state after an install/uninstall.
-    void onKbHookStateChanged(bool active);
-    // --- Keyboard-hook suspension in games -----------------------------------------------------
+    // Hook thread -> publish the new installed state after the install/uninstall it was asked for.
+    void onKbHookStateChanged(bool requested, bool active);
+    // --- Keyboard-hook suspension --------------------------------------------------------------
     // A WH_KEYBOARD_LL hook taxes the SYSTEM's input pipeline, not just ours: the raw input thread
     // dispatches every keystroke to the hooking thread and waits for it to return before delivering
     // any further input - including mouse movement to the foreground game. Holding a key in a game
@@ -138,10 +141,18 @@ public:
     //
     // Swallowing a keyboard bind is worthless in a raw-input game anyway (documented limitation: an
     // LL hook cannot block raw input, which is what games read), so the hook buys nothing there
-    // while costing the game its pacing. Idempotent: only posts to the hook thread on a change.
+    // while costing the game its pacing.
+    //
+    // With no keyboard bind the hook has nothing to swallow, so it is not installed at all (#660).
+    //
+    // Called every tick, after a config reload has stored ALL its binds: this is also where a bind
+    // change installs or removes the hook, so a new key is never hooked before its modifiers are in
+    // place (#285). Idempotent: only posts to the hook thread on a change.
     void setKeyboardHookWanted(bool want);
+    bool kbHookInstallWanted() const { return keyboardHookWanted() && anyKeyBind(); }
     // False while the program in front has Share zoom keys on (appShareKeys; or a game suspended the keyboard hook):
     // click and wheel binds then pass through to it too, like the keys ("the app also receives it").
+    // Not whether the hook is installed: that also needs a keyboard bind (kbHookInstallWanted).
     bool keyboardHookWanted() const { return kbHookWanted_.load(std::memory_order_relaxed); }
     // True when the LL mouse hook is installed (the normal build). When true the hook is the SOLE
     // authority for side-button held state; main's WM_INPUT path must NOT also write button state
@@ -211,7 +222,8 @@ private:
     std::atomic<unsigned long long> btnLastHookDownMs_[6]{};   // button ids 1..5
     std::atomic<bool> kbHookActive_{false}; // true once the LL KEYBOARD hook is installed
     std::atomic<unsigned> kbHookReinstalls_{0};  // watchdog recoveries this session
-    std::atomic<bool> kbHookWanted_{true};       // false while a fullscreen game is foreground
+    std::atomic<bool> kbHookWanted_{true};       // false while appShareKeys applies
+    bool kbHookRequested_ = false;               // tick thread: the install state last asked of the hook thread
     std::atomic<bool> kbHookRecovering_{false};  // distinguishes watchdog recovery from a resume
 };
 

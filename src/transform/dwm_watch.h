@@ -8,7 +8,7 @@
 // otherwise, so after a DWM crash (e.g. the smooth-sampling acrylic crash, #397) Wind kept zooming
 // pixelated until it was restarted. Nothing in the write path notices a restart either: DwmFlush
 // just blocks for the few seconds DWM is down. So a background thread watches this session's
-// dwm.exe process id (a WTS process enumeration once a second; no handle to dwm.exe is ever opened)
+// dwm.exe process id (once a second; no handle to dwm.exe is ever opened)
 // and bumps a generation counter when it is replaced. Consumers re-apply their DWM-held state when
 // the generation changes. The render overlay's capture exclusion is DWM-held too (#458).
 namespace wind {
@@ -17,6 +17,13 @@ namespace wind {
 // down mid-restart), which is neither a restart nor a reason to forget the last id.
 inline bool DwmRestarted(unsigned long prevPid, unsigned long pid) {
     return prevPid != 0 && pid != 0 && pid != prevPid;
+}
+
+// Pure: whether this second needs the full WTS process enumeration. The hint is the owner of DWM's
+// own notification window (class "Dwm", 0 = none found). It can only say that nothing changed; the
+// enumeration stays the authority, so a missing or foreign window just costs a scan.
+inline bool DwmScanNeeded(unsigned long lastPid, unsigned long hintPid) {
+    return lastPid == 0 || hintPid == 0 || hintPid != lastPid;
 }
 
 void StartDwmWatch();             // idempotent

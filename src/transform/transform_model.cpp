@@ -312,6 +312,7 @@ void TransformModel::hideSystemCursor(bool hide) {
 //   - Re-assert only when a foreign write WIDENED the clip back over the edge pixels (deduped by
 //     comparing against what we applied), so there is no per-tick churn.
 void TransformModel::edgeClipManage(bool wantActive) {
+    if (!wantActive && !edgeClipActive_) return;   // nothing held, nothing wanted
     RECT cur{};
     if (!GetClipCursor(&cur)) return;
     // Left and top only: the contested pixel (shell edge zones, edge hooks) is the outermost column and
@@ -397,8 +398,9 @@ void TransformModel::enterSession() {
     }
     QueryPerformanceCounter(&z1);
     // (A sub-pixel "session warm-up" write here was tried and measured WORSE: 4 spike frames
-    // per 3 cycles vs 2, and it added zoom-out spikes. Entering magnification costs ~36ms
-    // once per zoom-in regardless - that is DWM building its machinery.)
+    // per 3 cycles vs 2, and it added zoom-out spikes. Entering magnification cost ~36ms
+    // once per zoom-in regardless, DWM building its machinery: measured before the context was
+    // kept warm at 1x, #369.)
     ensureMag();
     // Native cursor: switch the pointer to DWM's composition (0.2 ms once the lens exists; a
     // first zoom before the idle warm-up pays the lens build here, once). win32k sends the
@@ -505,7 +507,9 @@ void TransformModel::leaveSession() {
 }
 
 void TransformModel::idleTick() {
-    DeliverOwedNudge();   // a nudge a click skipped at the zoom-out is still owed at 1x
+    // A nudge a click skipped at the zoom-out is still owed at 1x. Called with none owed too: it
+    // polls the buttons, which clears the held-since stamp of a press released at 1x.
+    DeliverOwedNudge();
     // A pointer scheme or size change since the copies were taken (review #494): re-take them while
     // the set is ours to read (not blanked), and make the sprite repaint from the new ones. One
     // attempt per change, so a wedged blanker worker cannot stall every idle tick.
@@ -535,11 +539,6 @@ void TransformModel::idleTick() {
 }
 
 double TransformModel::resolveLevel(const MapResult& r, double level, const Config& cfg, double& preLadderOut) {
-    // Ramp cost limiter (measured: 150-215ms spikes during zoom ramps at high level): every LEVEL
-    // change makes DWM re-scale its cached surfaces, and the cost grows with the level. Apply the
-    // ramping level at most every 3rd tick (48Hz on a 144Hz panel - visually still a smooth ramp);
-    // panning updates stay per-tick at the applied level so the geometry is always consistent.
-    // level==lastLevel_ (no ramp) and the 1x reset apply immediately.
     // Level applies STRAIGHT, per tick, continuously (probe-measured over Foundation: a per-tick
     // level ramp through the private channel costs the game ZERO >25ms frames at steady ~14ms
     // frametimes - identical class to the native Magnifier's eased notches). The earlier
@@ -1102,10 +1101,9 @@ void TransformModel::present(const MapResult& r, double level, const Config& cfg
     // when the transform VALUE sits still and pays a ~1fps rebuild on the next real change.
     // v1 jittered the LEVEL by an epsilon - that forced a full re-SCALE of every cached surface
     // every tick, whose cost grows with zoom (constant ~1fps at 16x: the cure was the disease).
-    // v2 jitters only the private-channel TRANSLATION by 1 screen px on alternating ticks - a
-    // re-COMPOSITE of already-scaled surfaces, cheap at any level - and only while within 1.5s
-    // of the last REAL change: brief pauses (the pan-stop-pan pattern) stay hot, while true idle
-    // lets DWM park legitimately (one spike after a long idle is acceptable; one per pause was not).
+    // v2 moves only the private-channel TRANSLATION by 1 screen px for one tick and back. These
+    // pulses run at txWarmHz for as long as a locked or Inspect view rests (WarmAction in
+    // tx_warm.h); none while DWM centres, and none for a free pointer's detached view.
     double preLadderLevel = 0.0;   // the level before the smooth-zoom ladder snapped it
     const double applyLevel = resolveLevel(r, level, cfg, preLadderLevel);
     double srcL = r.srcLeft, srcT = r.srcTop;
@@ -1114,7 +1112,7 @@ void TransformModel::present(const MapResult& r, double level, const Config& cfg
         srcL = o.x; srcT = o.y;
     }
     ClickInProgress();   // keep the click window current between nudges
-    DeliverOwedNudge();
+    if (g_nudgeOwed.load(std::memory_order_relaxed)) DeliverOwedNudge();
     restLevel_ = cfg.txRestLevel;           // hot
     if (!ensureMag()) return;   // lazy context: the session's first write brings DWM up
     applySamplingMode(cfg);

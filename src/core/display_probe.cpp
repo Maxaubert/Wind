@@ -72,13 +72,15 @@ bool SameMonitor(const MonitorTarget& a, const MonitorTarget& b) {
 // Desktop Duplication can't see until our overlay forces DWM to composite it, which is what makes
 // the first zoom-in flash the previously-focused window (issue #90). We use the bridged reveal only
 // in this case so ordinary desktop zoom-ins keep the instant path.
-bool ForegroundCoversMonitor(const MonitorTarget& mon) {
-    HWND fg = GetForegroundWindow();
+bool ForegroundCoversMonitor(HWND fg, const MonitorTarget& mon) {
     if (!fg) return false;
     RECT wr{};
     if (!GetWindowRect(fg, &wr)) return false;
     return wr.left <= mon.x && wr.top <= mon.y &&
            wr.right >= mon.x + mon.w && wr.bottom >= mon.y + mon.h;
+}
+bool ForegroundCoversMonitor(const MonitorTarget& mon) {
+    return ForegroundCoversMonitor(GetForegroundWindow(), mon);
 }
 
 // --- Game-inspect focus steal (issue #144) ---------------------------------------------------

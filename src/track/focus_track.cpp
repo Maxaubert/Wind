@@ -6,6 +6,7 @@
 #include "track_filter.h"
 #include "caret_rect.h"   // trim tall UIA caret rects (#337)
 #include "caret_skip.h"   // which moved carets are skipped
+#include "caret_poll.h"   // backstop poll rate
 #include "java_bridge.h"
 #include "java_bridge_util.h"
 #include "shell_panel.h"      // which shell windows sit above every band (#569)
@@ -26,6 +27,7 @@ namespace wind {
 
 static const UINT kWakeMsg = WM_APP + 0x61;       // an event arrived: resolve after coalescing
 static const UINT kActiveMsg = WM_APP + 0x62;     // active_ changed (wParam = new value): retune (#71)
+static const UINT kPollMsg = WM_APP + 0x63;       // fastPoll_ changed: re-arm the backstop poll only
 static const UINT_PTR kCoalesceTimer = 1;
 static FocusTracker* g_self = nullptr;            // WinEvent callbacks have no context pointer
 static UINT_PTR g_panelTimer = 0;                 // re-checks a panel marked open (tracker thread only)
@@ -382,8 +384,9 @@ static bool RangeRect(IUIAutomationTextRange* range, RECT& out) {
     return ok;
 }
 
-bool FocusTracker::start() {
+bool FocusTracker::start(bool wantTracking) {
     if (th_.joinable()) return true;
+    wantTracking_ = wantTracking;
     g_self = this;
     stopRequested_.store(false);
     th_ = std::thread([this] { run(); });
@@ -399,11 +402,17 @@ void FocusTracker::stop() {
     if (g_self == this) g_self = nullptr;
 }
 void FocusTracker::setActive(bool on, bool wantCaret, bool wantFocus, bool wantJava, bool log) {
-    wantCaret_ = wantCaret; wantFocus_ = wantFocus; wantJava_ = wantJava; log_ = log;
+    const bool hadCaret = wantCaret_.exchange(wantCaret);
+    wantFocus_ = wantFocus; wantJava_ = wantJava; log_ = log;
     const bool was = active_.exchange(on);
     const unsigned long t = tid_.load();
-    if (t && on != was) PostThreadMessageW(t, kActiveMsg, on ? 1 : 0, 0);   // hooks + poll rate
+    if (t && (on != was || (on && hadCaret != wantCaret)))
+        PostThreadMessageW(t, kActiveMsg, on ? 1 : 0, 0);   // hooks + poll rate
     if (on && !was && t) PostThreadMessageW(t, kWakeMsg, 0, 0);
+}
+void FocusTracker::setFastPoll(bool fast) {
+    if (fastPoll_.exchange(fast) == fast || !active_.load()) return;   // an activation reads it itself
+    if (const unsigned long t = tid_.load()) PostThreadMessageW(t, kPollMsg, 0, 0);
 }
 bool FocusTracker::publish(TrackKind k, double l, double t, double r, double b, const char* src, bool missed) {
     {
@@ -421,7 +430,8 @@ bool FocusTracker::publish(TrackKind k, double l, double t, double r, double b, 
 struct FocusRun {
     explicit FocusRun(FocusTracker& tracker)
         : tracker(tracker), tid_(tracker.tid_), active_(tracker.active_), wantCaret_(tracker.wantCaret_),
-          wantFocus_(tracker.wantFocus_), wantJava_(tracker.wantJava_), log_(tracker.log_) {}
+          wantFocus_(tracker.wantFocus_), wantJava_(tracker.wantJava_), log_(tracker.log_),
+          fastPoll_(tracker.fastPoll_) {}
     FocusTracker& tracker;
     std::atomic<unsigned long>& tid_;
     std::atomic<bool>& active_;
@@ -429,6 +439,7 @@ struct FocusRun {
     std::atomic<bool>& wantFocus_;
     std::atomic<bool>& wantJava_;
     std::atomic<bool>& log_;
+    std::atomic<bool>& fastPoll_;
     // A focus change since the last publish resolved to nothing published (a skipped container, an
     // unanswered lookup), or the tracker was (re)activated: the next report is published even at
     // the last snapshot's rect (TrackPublishIsRepeat).
@@ -439,27 +450,40 @@ struct FocusRun {
         return done;
     }
 
-    void setUp();                // COM, UIA and its timeouts, the focus lookup, the event hooks
+    void setUp();                // COM, the event hooks, and UIA when following is on
+    void ensureUia();            // once: UIA and its timeouts, the focus lookup, the focus event handler
     void messageLoop(MSG& m);    // wakes, coalescing and the backstop poll until WM_QUIT
     void tearDown();             // undoes setUp
 
+    bool uiaTried = false;
     IUIAutomation* uia = nullptr;
     std::unique_ptr<FocusLookup> focusLookup;
     bool lookupStuckLogged = false;
     FocusHandler* fh = nullptr;
     HWINEVENTHOOK h1 = nullptr, h2 = nullptr, h3 = nullptr;
     // LOCATIONCHANGE fires for every moving window and caret system-wide: installed only while the
-    // tracker is active (zoomed), never at 1x (#71). The 16 ms caret backstop likewise.
+    // tracker is active (zoomed), never at 1x (#71). The caret backstop poll likewise.
     HWINEVENTHOOK h4 = nullptr;
     HWINEVENTHOOK h5 = nullptr;   // shell panels (#283, #492): always on, it fires only on cloaking
     HWINEVENTHOOK h6 = nullptr;   // keyboard layout menu (#569): always on, show/hide
     UINT_PTR pollTimer = 0;
+    unsigned pollMs = 0;          // the armed interval, 0 = none
+    ULONGLONG freshUntil = 0;     // polls before this skip the poll caches
+    void rearmPoll(bool on) {
+        const unsigned want = wind::CaretPollMs(on, wantCaret_.load(), fastPoll_.load());
+        if (want == pollMs) return;
+        // A key after a pause: the first polls must not repeat an answer cached before it.
+        if (pollMs == wind::kCaretPollSlowMs && want == wind::kCaretPollFastMs) freshUntil = GetTickCount64() + 150;
+        if (pollTimer) KillTimer(nullptr, pollTimer);
+        pollTimer = want ? SetTimer(nullptr, 0, want, nullptr) : 0;
+        pollMs = pollTimer ? want : 0;
+    }
     void retune(bool on) {
+        if (on) ensureUia();
         if (on && !h4)
             h4 = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, FocusTrackImpl::OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         if (!on && h4) { UnhookWinEvent(h4); h4 = nullptr; }
-        if (pollTimer) KillTimer(nullptr, pollTimer);
-        pollTimer = on ? SetTimer(nullptr, 0, 16, nullptr) : 0;
+        rearmPoll(on);
     }
     bool pendingFocus = false, pendingCaret = false;
     int focusRetries = 0;   // re-resolves of a focus change whose lookup went unanswered (M5)
@@ -470,7 +494,7 @@ struct FocusRun {
     // away from what the user was looking at. So the first caret position after any focus change is
     // only a BASELINE; a caret is published when it moves within the same focus, i.e. typing or the
     // arrow keys. focusGen advances the moment a focus event ARRIVES (not when it is resolved), so
-    // the 60 Hz backstop poll cannot publish the new field's caret in the 30 ms before that.
+    // the backstop poll cannot publish the new field's caret in the 30 ms before that.
     unsigned focusGen = 0, caretGen = ~0u;
     RECT lastCaret{};
     // The control the current baseline belongs to. A focus event for that same control is a
@@ -482,7 +506,7 @@ struct FocusRun {
     wind::CaretGhostState caretGhost; // last caret followed, for line-end ghosts (#387)
 
     // Java apps (issue #281): the bridge is asked only when something may have moved (a bridge caret
-    // or focus callback, or any tracker wake), never by the 60 Hz poll, which reuses the last answer.
+    // or focus callback, or any tracker wake), never by the backstop poll, which reuses the last answer.
     // A bridge call is a round trip into the Java app's own UI thread, so polling it would load the app.
     JavaBridge jab;
     bool javaDirty = true;
@@ -495,7 +519,7 @@ struct FocusRun {
 
     // #341 line-wide fallback, cached per focus (review #349): the character at the caret or the MSAA
     // system caret is re-asked only on a real caret/focus event, a changed line rect, or at most every
-    // 250 ms from the 60 Hz poll, and "caret ignored" is logged only when the outcome changes.
+    // 250 ms from the backstop poll, and "caret ignored" is logged only when the outcome changes.
     struct LineWideCache {
         unsigned gen = ~0u;          // focusGen it belongs to
         RECT line{};                 // the line-wide rect it answered
@@ -534,7 +558,7 @@ struct FocusRun {
     // (probe 2026-10-04: x=263 through End, typing and arrows). Chromium's MSAA system caret for
     // magnifiers tracks it exactly, so for that element only the MSAA caret wins when it is on
     // the same line. Not for other Chromium text (Edge textareas): their UIA caret is right and
-    // the MSAA one lags it by about 100 ms. The class is asked once per focus; the 60 Hz poll
+    // the MSAA one lags it by about 100 ms. The class is asked once per focus; the backstop poll
     // reuses the last MSAA answer for 100 ms, a caret event always asks fresh.
     struct EditContextCache {
         unsigned gen = ~0u; HWND fg = nullptr; bool is = false;
@@ -738,10 +762,13 @@ struct FocusRun {
                 // #337: a caret rect that also spans blank lines above (Chromium web editors, both its
                 // UIA and Win32 carets) is trimmed to one line at its bottom, the real caret line. The
                 // line height is per focus; Java carets come from the bridge and are left alone.
-                const wind::FocusKey key = buildFocusKey(fg, el, b);
-                if (caretGen != focusGen && wind::SameFocus(key, baseKey)) {
-                    caretGen = focusGen;   // same control: keep following (no new baseline)
-                    if (log_.load()) wind::Log(wind::LogLevel::Info, "track", "focus repeat (same control): caret still followed");
+                wind::FocusKey key;   // built only after a focus change, its one use
+                if (caretGen != focusGen) {
+                    key = buildFocusKey(fg, el, b);
+                    if (wind::SameFocus(key, baseKey)) {
+                        caretGen = focusGen;   // same control: keep following (no new baseline)
+                        if (log_.load()) wind::Log(wind::LogLevel::Info, "track", "focus repeat (same control): caret still followed");
+                    }
                 }
                 if (caretGen != focusGen) { caretLine = wind::CaretLineState{}; caretHold = wind::CaretHoldState{}; caretGhost = wind::CaretGhostState{}; }
                 const wind::TrackBox elemBox{ b.left, b.top, b.right, b.bottom };
@@ -846,13 +873,14 @@ struct FocusRun {
     }
 };
 
-void FocusRun::setUp() {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+void FocusRun::ensureUia() {
+    if (uiaTried) return;
+    uiaTried = true;
     CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation), (void**)&uia);
     // Every UIA call is a round trip into the target app, and one app that does not answer stalls
     // ALL tracking for the default timeouts (field 2026-10-04: GetFocusedElement blocked 3016 ms
     // right after an app switch, and the next app's typing went unfollowed). Cap both waits: a slow
-    // app now costs at most half a second, and the 16 ms poll simply asks again.
+    // app now costs at most half a second, and the backstop poll simply asks again.
     if (uia) {
         IUIAutomation2* uia2 = nullptr;
         if (SUCCEEDED(uia->QueryInterface(__uuidof(IUIAutomation2), (void**)&uia2)) && uia2) {
@@ -863,6 +891,12 @@ void FocusRun::setUp() {
     }
     if (uia) focusLookup = std::make_unique<FocusLookup>(uia);
     if (uia) { fh = new FocusHandler(); if (FAILED(uia->AddFocusChangedEventHandler(nullptr, fh))) { fh->Release(); fh = nullptr; } }
+}
+
+void FocusRun::setUp() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    // Following off: no system-wide UIA focus subscription and no lookup thread until it is needed.
+    if (tracker.wantTracking_) ensureUia();
     h1 = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, FocusTrackImpl::OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     h2 = SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MENUPOPUPSTART, nullptr, FocusTrackImpl::OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     h3 = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, nullptr, FocusTrackImpl::OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -876,6 +910,7 @@ void FocusRun::setUp() {
 void FocusRun::messageLoop(MSG& m) {
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (m.message == kActiveMsg) { retune(m.wParam != 0); continue; }
+        if (m.message == kPollMsg) { rearmPoll(active_.load()); continue; }
         if (m.message == kWakeMsg) {
             if (m.wParam == EVENT_OBJECT_FOCUS || m.wParam == EVENT_SYSTEM_FOREGROUND || m.wParam == EVENT_SYSTEM_MENUPOPUPSTART) {
                 pendingFocus = true;
@@ -909,7 +944,7 @@ void FocusRun::messageLoop(MSG& m) {
         } else if (m.message == WM_TIMER && m.wParam == g_panelTimer && g_panelTimer) {
             FocusTrackImpl::CheckPanel();
         } else if (m.message == WM_TIMER) {
-            if (active_.load() && wantCaret_.load()) resolve(false, true);              // backstop poll
+            if (active_.load() && wantCaret_.load()) resolve(false, GetTickCount64() >= freshUntil);   // backstop poll
         }
         TranslateMessage(&m); jab.dispatch(m);   // SEH-guarded while a Java bridge is loaded (#515)
     }
@@ -927,6 +962,7 @@ void FocusRun::tearDown() {
 }
 
 void FocusTracker::run() {
+    SetThreadDescription(GetCurrentThread(), L"Wind focus tracker");
     // Create the queue BEFORE publishing the thread id: a WM_QUIT posted to a thread without a
     // queue is lost, and stop() would then join forever.
     MSG m; PeekMessageW(&m, nullptr, WM_USER, WM_USER, PM_NOREMOVE);   // make the queue exist

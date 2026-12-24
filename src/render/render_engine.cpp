@@ -163,12 +163,18 @@ struct RenderEngine::State {
     // worst, invisible next to the per-frame work it protects.
     static constexpr unsigned long long kCursorMaxAgeMs = 5000;
     unsigned long long lastCursorRefreshMs = 0;
+    // The last handle that failed to decode or was over the size cap, so it is not re-decoded every
+    // frame. Short: the failure can be transient, and the handle can be recycled.
+    HCURSOR rejectedCursor = nullptr;
+    unsigned long long rejectedMs = 0;
+    static constexpr unsigned long long kCursorRejectRetryMs = 250;
 
     void updateCursorTexture(int cursorMode);  // read osCursorShowing; decode/upload only if it'll be drawn
 
     bool magInited = false;
     bool ready = false;
     bool deviceLost = false;                   // set when Present/AcquireNextFrame reports DEVICE_REMOVED/RESET
+    unsigned long long lastRemovedPollMs = 0;  // throttle stamp for pollDeviceRemoved
 
     // Find the output on our D3D device's adapter whose DeviceName matches `device`. Returns an
     // AddRef'd output, or (if fallbackToFirst) output 0, or nullptr. Used to capture a specific
@@ -452,10 +458,9 @@ bool RenderEngine::State::capture(const RECT& view, bool crop) {
     // once one frame is copied we only wait ~3 ms for a newer one, then stop.
     const bool fresh = freshCapture || !haveDesktop;
     freshCapture = false;
-    const int   firstAttempts = fresh ? 40 : 1;
-    const DWORD firstTimeout  = fresh ? 25 : 0;
+    const int firstAttempts = fresh ? 40 : 1;
     // Bound the fresh-grab wall time. Without this, a desktop that delivers no first frame makes
-    // the loop wait firstAttempts*firstTimeout (~1s) on the render/main thread, stalling the whole
+    // the loop wait 25 ms per attempt (~1s) on the render/main thread, stalling the whole
     // tick + input sampling on zoom-in. Normally the first AcquireNextFrame returns immediately, so
     // this only caps the pathological case; if we give up frameless, fresh stays true (haveDesktop
     // unchanged) and the next tick retries.
@@ -490,7 +495,8 @@ bool RenderEngine::State::capture(const RECT& view, bool crop) {
             break;   // budget spent (no frame yet, or the drain after the first copy)
         IDXGIResource* res = nullptr;
         DXGI_OUTDUPL_FRAME_INFO fi{};
-        const DWORD to = gotThisCall ? 3 : firstTimeout;   // after a copy, only briefly seek a newer frame
+        // After a copy, only briefly seek a newer frame. A settled poll never waits.
+        const DWORD to = gotThisCall ? 3 : (fresh ? FirstFrameWaitMs(msSince(q0)) : 0);
         HRESULT hr = dupl->AcquireNextFrame(to, &fi, &res);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
             SafeRelease(res);
@@ -582,6 +588,9 @@ bool RenderEngine::deviceLost() const { return s_ && s_->deviceLost; }
 
 void RenderEngine::pollDeviceRemoved() {
     if (!s_ || !s_->ready || s_->deviceLost || !s_->device) return;
+    const unsigned long long now = GetTickCount64();
+    if (now - s_->lastRemovedPollMs < 250) return;   // called every loop pass; 4 Hz is plenty
+    s_->lastRemovedPollMs = now;
     const HRESULT hr = s_->device->GetDeviceRemovedReason();
     if (FAILED(hr)) { s_->deviceLost = true; RLog("poll: device removed hr=0x%08lX", (unsigned long)hr); }
 }
@@ -613,6 +622,7 @@ bool RenderEngine::recoverDeviceLost() {
     if (!s_->buildDeviceResources()) { RLog("recoverDeviceLost: rebuild failed (will retry)"); return false; }
     ShowWindow(s_->hwnd, SW_SHOWNOACTIVATE);   // re-show in case the swapchain recreate hid it
     s_->ready = true;
+    invalidateCapture();   // back at 1x: no duplication until the next render session (see initialize)
     RLog("recoverDeviceLost: rebuilt OK");
     return true;
 }
@@ -696,6 +706,10 @@ bool RenderEngine::initialize(const MonitorTarget& monitor, int zorderBand, bool
     setParked(true);
 
     s_->ready = true;
+    // The duplication exists only during a render session: DWM services a live one, and it takes one
+    // of the output's limited slots from recorders. buildDeviceResources creates it only as a probe
+    // (missing output, HDR diagnostics); capture() re-creates it on demand.
+    invalidateCapture();
     return true;
 }
 
@@ -1167,9 +1181,14 @@ void RenderEngine::State::updateCursorTexture(int cursorMode) {
         return;
     }
 
+    if (ci.hCursor == rejectedCursor && nowMs - rejectedMs < kCursorRejectRetryMs) return;
     std::vector<uint32_t> bgra; int w = 0, h = 0, hx = 0, hy = 0; bool inv = false;
-    if (!DecodeCursorBGRA(ci.hCursor, bgra, w, h, hx, hy, inv)) return;
-    if (w <= 0 || h <= 0 || w > 256 || h > 256) return;     // sanity-cap pathological/oversized cursors
+    if (!DecodeCursorBGRA(ci.hCursor, bgra, w, h, hx, hy, inv) ||
+        w <= 0 || h <= 0 || w > 256 || h > 256) {           // sanity-cap pathological/oversized cursors
+        rejectedCursor = ci.hCursor; rejectedMs = nowMs;
+        return;
+    }
+    rejectedCursor = nullptr;
     CachedCursor cc; cc.w = w; cc.h = h; cc.hotX = hx; cc.hotY = hy; cc.invert = inv;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
@@ -1348,6 +1367,7 @@ void RenderEngine::State::render(const RenderFrameParams& p) {
 // when we are already on top (the common case) the first GetWindow returns NULL and this is one
 // cheap syscall with no DWM round-trip. Cloaked windows (e.g. on another virtual desktop) and
 // windows that don't overlap our rect are ignored so we don't thrash SetWindowPos chasing them.
+// The cloak query is a DWM round trip, so it runs only for a window that overlaps.
 static bool overlayDisplaced(HWND hwnd) {
     HWND above = GetWindow(hwnd, GW_HWNDPREV);
     if (!above) return false;
@@ -1355,11 +1375,12 @@ static bool overlayDisplaced(HWND hwnd) {
     if (!GetWindowRect(hwnd, &self)) return false;
     for (; above; above = GetWindow(above, GW_HWNDPREV)) {
         if (!IsWindowVisible(above)) continue;
+        RECT wr, inter;
+        if (!GetWindowRect(above, &wr) || !IntersectRect(&inter, &wr, &self)) continue;
         int cloaked = 0;
         if (SUCCEEDED(DwmGetWindowAttribute(above, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
             continue;
-        RECT wr, inter;
-        if (GetWindowRect(above, &wr) && IntersectRect(&inter, &wr, &self)) return true;
+        return true;
     }
     return false;
 }

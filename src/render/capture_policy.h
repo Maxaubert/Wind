@@ -54,4 +54,12 @@ inline bool FreshDrainContinue(bool copied, double msSinceStart, double msSinceF
     return copied ? msSinceFirstCopy < drainBudgetMs : msSinceStart < firstBudgetMs;
 }
 
+// The AcquireNextFrame timeout for one attempt at the first frame: `stepMs`, cut to what is left of
+// `firstBudgetMs` so the last attempt cannot overrun it. At least 1, so an attempt still waits.
+inline unsigned FirstFrameWaitMs(double msSinceStart, double firstBudgetMs = 100.0, unsigned stepMs = 25) {
+    const double left = firstBudgetMs - msSinceStart;
+    if (left >= (double)stepMs) return stepMs;
+    return left < 1.0 ? 1u : (unsigned)left;
+}
+
 }  // namespace wind

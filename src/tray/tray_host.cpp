@@ -37,6 +37,7 @@ static HANDLE LaunchTray() {
 }
 
 static DWORD WINAPI Supervisor(LPVOID) {
+    SetThreadDescription(GetCurrentThread(), L"Wind tray supervisor");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);   // ShellExecuteEx's documented need
     ULONGLONG starts[3] = { 0, 0, 0 };   // the last three launch times, oldest first
     for (;;) {

@@ -12,11 +12,15 @@ namespace wind {
 class FocusTracker {
 public:
     ~FocusTracker() { stop(); }
-    bool start();
+    // wantTracking: caret or focus following is on, so UI Automation is set up at launch. When false
+    // it waits for the first activation (following switched on later).
+    bool start(bool wantTracking);
     void stop();
     // wantJava: Java apps may be read through the Java Access Bridge (trackJava, #515); when false the
     // bridge DLL is never loaded.
     void setActive(bool on, bool wantCaret, bool wantFocus, bool wantJava, bool log);
+    // Caret poll rate (caret_poll.h). Call every tick while active; only a change reaches the tracker thread.
+    void setFastPoll(bool fast);
     TrackSnapshot snapshot() const { std::lock_guard<std::mutex> g(mu_); return snap_; }
     // A shell panel is open (#283, #492, #569): an input panel (emoji picker Win+., clipboard Win+V,
     // touch keyboard) or the taskbar keyboard layout menu (explorer's input switcher). See shell_panel.h.
@@ -31,6 +35,8 @@ private:
     std::atomic<unsigned long> tid_{0};
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> active_{false}, wantCaret_{false}, wantFocus_{false}, wantJava_{false}, log_{false};
+    std::atomic<bool> fastPoll_{true};
+    bool wantTracking_ = true;   // written before the thread starts
     std::atomic<bool> panelOpen_{false};
     std::atomic<void*> panelHwnd_{nullptr};
     mutable std::mutex mu_;
