@@ -941,16 +941,26 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         }
     }
 
+    private static let statusKey = SCStreamFrameInfo.status.rawValue as NSString
+    private static let dirtyKey = SCStreamFrameInfo.dirtyRects.rawValue as NSString
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
         queueCPU("wind.draw.capture") { captured(s, sb, type) }
     }
     private func captured(_ s: SCStream, _ sb: CMSampleBuffer, _ type: SCStreamOutputType) {
+        // The attachments are read as the CF objects they are: bridging them to a Swift [[SCStreamFrameInfo: Any]]
+        // copied the dictionary at every frame (12-18 samples of a Render profile at about 120 frames/s, 2026-12-24).
         guard type == .screen,
-              let att = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-              let st = att.first?[.status] as? Int, st == SCFrameStatus.complete.rawValue,
+              let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false), CFArrayGetCount(arr) > 0,
+              let raw = CFArrayGetValueAtIndex(arr, 0) else { return }
+        let info = unsafeBitCast(raw, to: NSDictionary.self)
+        guard let st = info[DrawZoom.statusKey] as? NSNumber, st.intValue == SCFrameStatus.complete.rawValue,
               let pb = CMSampleBufferGetImageBuffer(sb), let surf = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue() else { return }
         // Wind's pass runs only for a change in the view (on this queue, before the main thread sees it).
-        let dirty = (att.first?[.dirtyRects] as? [Any])?.compactMap { ($0 as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
+        let dirty: [CGRect]? = (info[DrawZoom.dirtyKey] as? NSArray).map { a in
+            var out: [CGRect] = []; out.reserveCapacity(a.count)
+            for d in a { if let d = d as? NSDictionary, let r = CGRect(dictionaryRepresentation: d) { out.append(r) } }
+            return out
+        }
         let cmp = changedInView(pb, dirty: dirty)
         DispatchQueue.main.async {
             guard self.stream === s else { return }    // a stopped stream's late frames are dropped
