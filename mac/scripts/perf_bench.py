@@ -4,18 +4,21 @@
 """Wind's cost on representative workloads, ON SCREEN (real HID via tools/vmouse, sudo).
 
   python3 scripts/perf_bench.py [--secs 8] [--engines zoom,backdrop,draw] [--json out.json]
-      [--capturable 0|1] [--log-level 2] [--hz 125,1000] [--app path/to/Wind.app] [--evcount]
+      [--capturable 0|1] [--log-level 2] [--hz legacy,125,1000] [--speed 1500] [--app path/to/Wind.app] [--evcount]
 
 Per engine and workload (idle at 1x, moving at 1x, zoomed 6x and still, zoomed 6x panning, one pan per
---hz rate): Wind's CPU (user+system, proc_pid_rusage), its wakeups (idle + interrupt), WindowServer's CPU
-(ps), each per second, and Wind's CPU per thread (main, com.apple.NSEventThread, wind.clearcursor...; unnamed
-threads summed as `other`) and on each of its own queues (test build `queueCpuMs`, part of `other`). Wind's own work shows up partly in WindowServer (zoom writes, cursor sets, window
-lists), so both count. Load matters a lot: the load average is printed, compare A/B back to back.
+--hz entry): Wind's CPU (user+system, proc_pid_rusage), its wakeups (idle + interrupt), WindowServer's CPU
+(ps), each per second, and Wind's CPU per thread (main, com.apple.NSEventThread, wind.clearcursor...;
+unnamed threads summed as `other`) and on each of its own queues (test build `queueCpuMs`, part of
+`other`). Wind's own work shows up partly in WindowServer (zoom writes, cursor sets, window lists), so
+both count. Load matters a lot: the load average is printed; compare A/B back to back (--app).
 
-Shipped state by default (2026-12-24): Render's overlay left out of other apps' captures
-(--capturable 0; the other suites run it capturable for their ground-truth tools, which brings the
-capture a frame for every overlay commit) and the owner's logLevel 2. A pan at --hz H posts a HID report
-every 1000/H ms with the same distance per second as the 125 Hz pan (a gaming mouse is 1000 Hz).
+Shipped state by default (2026-12-24): Render's overlay left out of other apps' captures (--capturable 0;
+the other suites run it capturable for their ground-truth tools; the capture's frame rate measured the
+same either way) and the owner's logLevel 2. `--hz legacy` is the first bench's pan (`zoomed-pan`): vmouse
+waits 60 ms after every command, so it really runs at 50 reports/s in bursts of 6, about 760 counts/s.
+A number is a steady pan at that report rate (vmouse `pan`, absolute deadlines) at --speed counts/s
+whatever the rate: at 1500 a 1000 Hz pan is about 920 events/s (a report with no whole count is no event).
 Render also reports its capture frames per second (all, dirty over the whole screen, dirty in the view,
 changed in the view); --evcount the mouse-moved NSEvents AppKit hands Wind (MoveEventProbe)."""
 import argparse, ctypes, ctypes.util, json, os, subprocess, sys, time
@@ -83,7 +86,9 @@ ap.add_argument("--cursor", default="wind")
 ap.add_argument("--json")
 ap.add_argument("--capturable", type=int, default=0, help="Render's overlay capturable (1: what the other suites run)")
 ap.add_argument("--log-level", type=int, default=2, help="logLevel (2: the owner's)")
-ap.add_argument("--hz", default="125", help="pan report rates, e.g. 125,1000")
+ap.add_argument("--hz", default="legacy", help="pans: legacy (the first bench's bursty ~50 Hz pan), or steady report rates, e.g. legacy,125,1000")
+ap.add_argument("--speed", type=int, default=1500, help="steady pans: counts/s across (9/14 of it down); the legacy pan is about 760."
+                " Under 1000 a 1000 Hz pan sends fewer events (a report with no whole count is no event)")
 ap.add_argument("--app", help="run this test build instead of building build/test/Wind.app (A/B)")
 ap.add_argument("--evcount", action="store_true", help="count mouse-moved NSEvents (test-build monitor, adds its own cost)")
 ap.add_argument("--workloads", default="idle-1x,moving-1x,zoomed-still,zoomed-pan")
@@ -135,19 +140,24 @@ for engine in a.engines.split(","):
         if "capturePerS" in res: print(f"{'':26s} capture/s: {res['capturePerS']}", flush=True)
         if "moveEventsPerS" in res: print(f"{'':26s} move NSEvents/s: {res['moveEventsPerS']}", flush=True)
 
+    def legacy_pan():
+        # The first bench's pan: "move 14 0 6 8" and so on. vmouse ends every command with a 60 ms wait, so it
+        # runs at 50 reports/s in bursts of 6, about 760 counts/s across (kept for comparison with older numbers).
+        t = time.time(); reports = 0
+        while time.time() - t < a.secs:
+            for dx, dy in ((14, 0), (0, 9), (-14, 0), (0, -9)):
+                vm.stdin.write(f"move {dx} {dy} 6 8\n"); vm.stdin.flush(); vm.stdout.readline(); reports += 6
+        return {"reportsPerS": round(reports / (time.time() - t))}
+
     def pan_at(hz):
-        # Same distance per second at every rate: 14/9 counts every 8 ms at 125 Hz.
-        ms = max(1, round(1000 / hz)); n = max(1, round(48 / ms))
-        sx, sy = round(14 * ms / 8), max(1, round(9 * ms / 8))
+        # A steady pan (vmouse `pan`: absolute deadlines) at the same speed whatever the report rate.
         def pan():
-            t = time.time(); reports = 0
-            while time.time() - t < a.secs:
-                for dx, dy in ((sx, 0), (0, sy), (-sx, 0), (0, -sy)):
-                    vm.stdin.write(f"move {dx} {dy} {n} {ms}\n"); vm.stdin.flush(); vm.stdout.readline(); reports += n
-            return {"reportsPerS": round(reports / (time.time() - t))}
+            t = time.time()
+            vm.stdin.write(f"pan {a.speed} {a.speed * 9 / 14:.0f} {hz} 48 {a.secs}\n"); vm.stdin.flush(); vm.stdout.readline()
+            return {"reportsPerS": round(hz * a.secs / (time.time() - t - 0.06))}
         return pan
-    pan = pan_at(125)
-    rates = [int(h) for h in a.hz.split(",")]
+    pan = legacy_pan
+    rates = a.hz.split(",")
 
     ctl("level 1"); ctl("warp 860 560"); time.sleep(1.0)
     measure("idle-1x", lambda: time.sleep(a.secs))
@@ -156,7 +166,7 @@ for engine in a.engines.split(","):
     ctl("level 6"); time.sleep(1.5)
     measure("zoomed-still", lambda: time.sleep(a.secs))
     for h in rates:
-        measure("zoomed-pan" if h == 125 else f"zoomed-pan@{h}", pan_at(h))
+        measure("zoomed-pan" if h == "legacy" else f"zoomed-pan@{h}", legacy_pan if h == "legacy" else pan_at(int(h)))
     ctl("level 1"); time.sleep(0.5)
 
 if vm:
