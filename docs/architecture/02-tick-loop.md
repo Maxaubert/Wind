@@ -216,7 +216,8 @@ After 250 ms without any of them, the loop keeps DWM's pace but skips `RunTick`,
 input), the hooks' wake event, a hold, the pointer's place, shape and visibility, the level, and the
 tracker's sequence number. Any of them runs a full tick in that same pass. `RunActiveTick` decides per full
 tick whether the view qualifies (`t.settleOk`): never locked mouselook, Inspect, Anchor to centre, a detached
-view, a glide, a keyboard pan or a zoom on its way to a target, nor the render engine. New state that can
+view, a glide, a keyboard pan, a zoom on its way to a target or an applied level still catching up
+(`levelMoving()`), nor the render engine. New state that can
 move the view on its own must clear `settleOk`. The tick after a skip counts as an idle wake, so readouts
 and motion see one frame.
 

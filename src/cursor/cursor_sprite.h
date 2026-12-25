@@ -42,6 +42,7 @@ public:
     void show();
     void hide();
     bool showingCursor() const { return visible_ && !crosshairMode_; }   // a copy of the pointer, not the crosshair
+    bool displaced() const;            // a visible, overlapping window sits above us in z-order
     // Re-assert HWND_TOPMOST when a window has been displaced above us. The crosshair is composited
     // OUTSIDE the fullscreen magnification, so it competes in real z-order with real windows
     // (tray/context menus, notification flyouts, other always-on-top apps); without this it is
@@ -63,7 +64,6 @@ private:
     void renderMaskShape();
     void renderCrosshair();
     void place(int x, int y);          // move hwnd_'s top-left corner there, skipped when unchanged
-    bool displaced() const;            // a visible, overlapping window sits above us in z-order
     static const int kSize = 64;       // base (1x) logical canvas; buffers are kSize * scale_
     int shapeSize_ = kSize;            // the cursor shape's canvas: grows with the pointer (FitSpriteShape)
     int bufSize() const { return kSize * scale_; }

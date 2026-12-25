@@ -1158,6 +1158,7 @@ void TransformModel::present(const MapResult& r, double level, const Config& cfg
     bool txWroteThisTick = false;   // for the trace
     switchDwmCentre(applyLevel, ex);
     // Trace inputs, captured here and appended at the END of present().
+    levelMoving_ = ramping || rampStepHeld_;
     bool trChanged = false, trRamping = ramping, trWarm = false;
     const double trLevel = applyLevel;
     const int trTxX = m.txX, trOffX = m.offX;

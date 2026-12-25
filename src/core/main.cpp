@@ -229,7 +229,7 @@ struct TickState {
     bool   renderStale = false;         // the render overlay refused a retarget (multi-GPU) and still sits
                                         //   on an old monitor: sessions use the transform engine
     wind::PanGlide glide;               // momentum after a flick (#430, src/cursor/pan_glide.h)
-    bool rawMadeUp = false;             // this tick's raw motion holds input a program made up
+    bool rawMadeUp = false;             // this tick teaches nothing: made-up input, or no true dt
     GainLearner gainLearner;            // free ticks teach it the real in->out ratio;
                                         // locked ticks replay it (gain_learner.h)
     bool   inspectGame = false;         // game-inspect (issue #144): foreground stolen from a mouselook
@@ -305,6 +305,8 @@ struct TickState {
     DWORD    settleFlags = 0;
     double   settleLvl = 0.0;
     unsigned settleSeq = 0;
+    HWND     settleFg = nullptr;
+    bool     settlePanel = false;
     double outlineIdleSec = 0.0;   // seconds the cursor has been still (drives the outline idle fade)
     double outlineZoneSec = 0.0;   // seconds continuously in the low-zoom band (drives the show dwell)
     HWND   hwnd               = nullptr;       // owning message window (for RegisterHotKey)
@@ -659,10 +661,15 @@ static bool SettleActivity(TickState& t, bool hadMessage) {
     if (!GetCursorInfo(&ci)) return true;
     auto& st = g_input.state();
     const unsigned seq = g_track.snapshot().seq;
+    const HWND fg = GetForegroundWindow();
+    const bool panel = g_track.shellPanelOpen();
+    auto* tm = dynamic_cast<TransformModel*>(t.model);
     HANDLE wake = static_cast<HANDLE>(g_input.wakeEvent());
     const bool changed = ci.ptScreenPos.x != t.settlePos.x || ci.ptScreenPos.y != t.settlePos.y ||
                          ci.hCursor != t.settleCursor || ci.flags != t.settleFlags ||
-                         t.prevLvl != t.settleLvl || seq != t.settleSeq;
+                         t.prevLvl != t.settleLvl || seq != t.settleSeq ||
+                         fg != t.settleFg || panel != t.settlePanel || (tm && tm->spriteCovered());
+    t.settleFg = fg; t.settlePanel = panel;
     t.settlePos = ci.ptScreenPos; t.settleCursor = ci.hCursor; t.settleFlags = ci.flags;
     t.settleLvl = t.prevLvl; t.settleSeq = seq;
     return changed || hadMessage || (wake && WaitForSingleObject(wake, 0) == WAIT_OBJECT_0) ||
@@ -1265,9 +1272,10 @@ static TickInput ResolveInputAndZoom(TickState& t, double dt) {
 // Tick phase: this tick's modes. Raw motion, zoomed / Inspect / active, the stale-lock reset, the
 // zoom timeline arm on the enter tick, and the keyboard-pan arm published to the hook.
 struct TickModes { int rawDx, rawDy; bool zoomed, inspect, active, panArmed; };
-static TickModes ResolveTickModes(TickState& t, double lvl, const LARGE_INTEGER& now) {
+static TickModes ResolveTickModes(TickState& t, double lvl, const LARGE_INTEGER& now, bool woke) {
     int rawDx, rawDy; g_input.drainRaw(rawDx, rawDy);
-    t.rawMadeUp = g_rawMadeUp; g_rawMadeUp = false;
+    t.rawMadeUp = g_rawMadeUp || woke;   // after a skipped wait dt is clamped: no true rate to learn
+    g_rawMadeUp = false;
     // Raw motion from before this activation (up to a 100 ms idle sleep of it, #71) never pans the
     // first zoomed frame: at 1x it is unused, so an idle->active tick starts from zero.
     if (!t.prevActive) { rawDx = 0; rawDy = 0; }
@@ -2732,6 +2740,7 @@ static void RunActiveTick(TickState& t, double lvl, double dt, bool zoomed, bool
                  !t.viewDetached && !t.glide.active && !t.keyPan.active() && !t.postInspectHold &&
                  !t.zoom.hasTarget() && !ex.warmAllowed;
     const bool doPresent = PaceAndPresent(t, ex, r, lvl, dt, zoomed, fsGame, enterActive);
+    if (auto* tmLvl = dynamic_cast<TransformModel*>(t.model)) t.settleOk = t.settleOk && !tmLvl->levelMoving();
     RevealAndHandover(t, enterActive, fsGame);
     AssertGameInspectSteal(t, inspect);
     UpdateCursorBaseline(t, inspect, doPresent, dragFollow, lvl, cur, r);
@@ -2857,7 +2866,7 @@ static void RunTick(TickState& t) {
     const bool recenter = in.recenter;
     const double lvl = in.lvl;
 
-    const TickModes md = ResolveTickModes(t, lvl, now);
+    const TickModes md = ResolveTickModes(t, lvl, now, woke);
     const int rawDx = md.rawDx, rawDy = md.rawDy;
     const bool zoomed = md.zoomed, inspect = md.inspect, active = md.active;
     const bool panArmed = md.panArmed;
