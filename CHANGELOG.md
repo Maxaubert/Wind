@@ -3,6 +3,12 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version. See `docs/architecture/11-build-test-release.md`.
 
+## 0.35.3
+
+- With the Wind cursor (Mouse tracking = Wind), the pointer no longer blinks when you zoom in or out.
+- Pushing the mouse against the edge of the screen, or against the taskbar when something keeps the pointer off it, no longer makes the Wind cursor jump away from the real pointer.
+- When a video or game hides its pointer while you are zoomed in, Wind no longer reloads the whole Windows cursor set each time.
+
 ## 0.35.2
 
 - Wind uses far less processor time, also when you are not zoomed in.

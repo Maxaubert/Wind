@@ -11,6 +11,8 @@ namespace wind {
 // session (txNativeCursor=0, issue #463) also paints the system cursor into it (refreshShape).
 class CursorSprite {
 public:
+    // Hidden = the app hides its own pointer: show nothing. Unsupported = the pointer is up but its shape
+    // could not be read this tick: the caller falls back to the real one.
     enum class ShapeStatus { Rendered, Hidden, Unsupported };
     // originals: the blanker's copies of the standard cursors (CursorBlanker::originals), the shape
     // source while the set is blanked. Must outlive the sprite.
@@ -31,7 +33,6 @@ public:
     // The band the window ACTUALLY got (the cascade can refuse the request; band_window logs it).
     int usedBand() const { return usedBand_; }
     // Legacy sprite session: repaint from the current system cursor when its handle changed.
-    // Hidden = the app hides its pointer (or the shape could not be read): show nothing of ours.
     ShapeStatus refreshShape();
     // The shape source changed under an unchanged handle (a pointer scheme or size change, review
     // #494): the next refreshShape() repaints.
@@ -40,6 +41,7 @@ public:
     void reapplyPosition();   // re-place after a hotspot change (the crosshair centres its hotspot)
     void show();
     void hide();
+    bool showingCursor() const { return visible_ && !crosshairMode_; }   // a copy of the pointer, not the crosshair
     // Re-assert HWND_TOPMOST when a window has been displaced above us. The crosshair is composited
     // OUTSIDE the fullscreen magnification, so it competes in real z-order with real windows
     // (tray/context menus, notification flyouts, other always-on-top apps); without this it is

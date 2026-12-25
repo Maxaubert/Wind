@@ -1382,6 +1382,8 @@ static void EnterSession(TickState& t, bool zoomed, bool inspect) {
     t.keyPan.reset();
     RetargetSessionMonitor(t, zoomed, inspect);
     PickEngineAtZoomIn(t);
+    if (t.model != t.mTransform)
+        if (auto* tmLeaving = dynamic_cast<TransformModel*>(t.mTransform)) tmLeaving->endPointerHandover();
     t.vbounds = QueryVirtualBounds();   // refresh cached clip-detect bounds (topology may have changed)
     // REFRESH RATE CAN CHANGE WITHOUT THE GEOMETRY CHANGING (issue #232). The retarget
     // above only fires when SameMonitor is false, and that compares origin, size and
@@ -1587,6 +1589,13 @@ static PanDelta ResolvePanDelta(TickState& t, bool inspect, double lvl, double d
         if (((t.cfg.mouseAlign == 1 && t.viewDetached) || t.fixedEff) && !clipConfined &&
             wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom))
             rawMag = 0;
+        // The same push in a transform session's normal view, where only a hidden pointer means a game.
+        else if (rawMag != 0 && t.model == t.mTransform &&
+                 wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom)) {
+            CURSORINFO pci{}; pci.cbSize = sizeof(pci);
+            const bool shown = GetCursorInfo(&pci) && (pci.flags & CURSOR_SHOWING) && pci.hCursor != nullptr;
+            if (wind::EdgePushIsFree(true, clipConfined, shown)) rawMag = 0;
+        }
         bool locked = t.detector.update(clipConfined,
                                         rawMag,
                                         std::abs(curDx) + std::abs(curDy),
@@ -2631,7 +2640,9 @@ static void IdleTick(TickState& t) {
         if (auto* tm = dynamic_cast<TransformModel*>(t.model)) t.cursorHiddenByUs = tm->pointerHidden();
         if (!t.cursorHiddenByUs) g_tint.invalidate();
     }
-    if (!t.cursorHiddenByUs) UpdateCursorTint(t);
+    // Not while the last session's scheme reload is on its way: it would wipe the tint again.
+    const auto* tmBack = dynamic_cast<TransformModel*>(t.mTransform);
+    if (!t.cursorHiddenByUs && !(tmBack && tmBack->givingPointerBack())) UpdateCursorTint(t);
 }
 
 // Active tick (zoomed or Inspect): the session phases in order, from the enter/Inspect edges to

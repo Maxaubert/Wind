@@ -118,6 +118,8 @@ void TransformModel::teardownMag() {
     // Cursor state FIRST: MagShowSystemCursor needs a live context, so undoing it after
     // MagUninitialize would silently fail and strand the pointer hidden.
     if (cursorHidden_) { ShowSystemCursor(TRUE); cursorHidden_ = false; }
+    appHidPointer_ = false;
+    handover_.reset();
     sprite_->hide();
     if (blanker_->blanked()) blanker_->restore();
     setDwmCentre(false);
@@ -287,6 +289,11 @@ void TransformModel::setDwmCentre(bool on) {
 
 void TransformModel::hideSystemCursor(bool hide) {
     if (hide && !ensureMag()) return;   // MagShowSystemCursor needs a live context
+    // The zoom-out already gave the pointer back and the sprite covers the wait: the tick loop's "show"
+    // right after it must not cut that short.
+    if (!hide && !active_ && handover_.givingBack()) return;
+    endPointerHandover();
+    appHidPointer_ = false;
     cursorHidden_ = hide;
     // During NORMAL zoom the real pointer stays visible (DWM draws it magnified) and main.cpp never
     // calls this. It is called for INSPECT sessions, where the frozen real pointer must vanish under
@@ -371,14 +378,11 @@ void TransformModel::enterSession() {
     nativeSession_ = nativePref_;
     if (!nativeSession_) {
         // LEGACY SPRITE SESSION (txNativeCursor=0, issue #463: the pre-#369 cursor, for A/B).
-        // Bridge the swap gap (issue #221: zoom-in BLINKED the cursor): the blank hides the real
-        // pointer at once, but the sprite's first present is a context build plus a reveal away.
-        // Stand the sprite up at the pointer BEFORE blanking (at ~1x the transform is identity,
-        // so it lands exactly on the pointer) and the handoff overlaps instead of gapping.
+        // Bridge the swap gap (issue #221: zoom-in BLINKED the cursor): stand the sprite up at the
+        // pointer first (at ~1x the transform is identity, so it lands exactly on it).
+        // presentCursor hides the real one once both have been up for two ticks (PointerHandover);
+        // no blocking DwmFlush here, it cost the zoom-in's first frame.
         // Skipped when the app hides its pointer (mouselook): nothing visible is being swapped.
-        // Two DwmFlush passes: the first can latch a composite that began before the ShowWindow
-        // reached DWM, the second is sure to include the sprite (one still blinked on a still
-        // pointer). The blank runs before any cursor lens style is on, where swaps are free.
         CURSORINFO ci{}; ci.cbSize = sizeof(ci);
         updateSpriteLayer();
         // Paint from the pointer as it is now: the last session's shape (an I-beam, say) must not be
@@ -390,12 +394,10 @@ void TransformModel::enterSession() {
             lastSpriteX_ = ci.ptScreenPos.x; lastSpriteY_ = ci.ptScreenPos.y;
             sprite_->show();
             sprite_->keepOnTop();
-            DwmFlush();
-            DwmFlush();
         }
-        blanker_->blank();
         wind::Log(wind::LogLevel::Info, "transform", "legacy sprite session (txNativeCursor=0)");
     }
+    else endPointerHandover();
     QueryPerformanceCounter(&z1);
     // (A sub-pixel "session warm-up" write here was tried and measured WORSE: 4 spike frames
     // per 3 cycles vs 2, and it added zoom-out spikes. Entering magnification cost ~36ms
@@ -431,12 +433,18 @@ void TransformModel::leaveSession() {
     // it). Done here, while the context is still alive - MagShowSystemCursor needs one.
     // The hide-cursor hotkey left on keeps it hidden through the zoom-out: it applies at 1x too.
     const bool keepHidden = holdHidden_ && cursorHidden_;
+    // A legacy sprite stays up over the 1x pointer until the real one is back (the restore below runs on
+    // a worker; idleTick ends it). Hiding it here left 1 to 3 frames with no pointer at every zoom-out.
+    const bool overlap = !nativeSession_ && cursorHidden_ && !keepHidden && !appHidPointer_ &&
+                         sprite_->showingCursor() && blanker_->blanked();
     if (cursorHidden_ && !keepHidden) {
-        sprite_->hide();
+        if (!overlap) sprite_->hide();
         ShowSystemCursor(TRUE);
         cursorHidden_ = false;
     }
-    sprite_->hide();   // a legacy sprite (or Inspect's crosshair) never outlives the session
+    appHidPointer_ = false;
+    if (overlap) handover_.beginGiveBack(GetTickCount64());
+    else { handover_.reset(); sprite_->hide(); }   // Inspect's crosshair never outlives the session
     step(0);   // crosshair hide + system cursor show
     setDwmCentre(false);   // before the identity park, so DWM does not re-centre against it
     // Only a session that blanked the cursor set (Inspect, the hide-cursor hotkey, a legacy sprite
@@ -447,8 +455,10 @@ void TransformModel::leaveSession() {
         // back generates that event invisibly. It must FOLLOW the restore, which runs on the
         // blanker's worker (#363: the scheme reload froze the 1x landing frame for 8-90 ms), so
         // the nudge rides along on the worker too.
-        blanker_->restore([] {
+        pointerBack_ = std::make_shared<std::atomic<bool>>(false);
+        blanker_->restore([back = pointerBack_] {
             NudgePointer();
+            back->store(true);
         });
         step(1);   // system cursor restore queued (it was the whole teardown cost)
     }
@@ -506,7 +516,27 @@ void TransformModel::leaveSession() {
               stepMs[6], stepMs[7], stepMs[8]);
 }
 
+void TransformModel::hideRealPointer() {
+    if (cursorHidden_) return;
+    blanker_->blank();
+    ShowSystemCursor(FALSE);
+    cursorHidden_ = true;
+}
+
+void TransformModel::endPointerHandover() {
+    if (handover_.givingBack()) sprite_->hide();
+    handover_.reset();
+}
+
 void TransformModel::idleTick() {
+    // The last legacy session's sprite follows the pointer until the real one is back under it. The
+    // loop runs at full rate for 500 ms after a session (kIdleSettleMs), the hand-over's own limit.
+    if (handover_.givingBack() && !active_) {
+        POINT p{};
+        if (GetCursorPos(&p)) sprite_->moveTo(p.x, p.y);
+        lastSpriteX_ = INT_MIN;
+        if (handover_.giveBackDone(pointerBack_ && pointerBack_->load(), GetTickCount64())) sprite_->hide();
+    }
     // A nudge a click skipped at the zoom-out is still owed at 1x. Called with none owed too: it
     // polls the buttons, which clears the held-since stamp of a press released at 1x.
     DeliverOwedNudge();
@@ -990,17 +1020,15 @@ void TransformModel::presentCursor(const MapResult& r, double level, const Prese
         // is hidden (blanker for standard shapes, MagShowSystemCursor for app-custom ones) and its
         // shape is drawn into the sprite window, placed in DESKTOP coordinates at the lens point:
         // DWM magnifies layered windows too, so the transform shows it exactly where that content
-        // appears, and it grows with the zoom. Read the shape verdict FIRST: when the app hides its
-        // own pointer (games, video) refreshShape() reports Hidden every tick, and hiding before
-        // checking ran a full blank and restore of every system cursor per tick. No lockstep gate:
-        // the sprite follows the mapper always, or it froze in the edge zones (field 2026-08-26).
+        // appears, and it grows with the zoom. No lockstep gate: the sprite follows the mapper always,
+        // or it froze in the edge zones (field 2026-08-26). When the APP hides its pointer (games,
+        // video) only the sprite goes: giving the real one back reloaded the whole cursor scheme on
+        // every such hide, and showed the 1x arrow when the app wanted its pointer again.
         updateSpriteLayer();
-        if (sprite_->refreshShape() == CursorSprite::ShapeStatus::Rendered) {
-            if (!cursorHidden_) {
-                blanker_->blank();
-                ShowSystemCursor(FALSE);
-                cursorHidden_ = true;
-            }
+        const CursorSprite::ShapeStatus shape = sprite_->refreshShape();
+        appHidPointer_ = shape == CursorSprite::ShapeStatus::Hidden;
+        if (shape == CursorSprite::ShapeStatus::Rendered) {
+            if (!cursorHidden_ && handover_.hideRealNow(level)) hideRealPointer();
             const int sx = r.clickDesktopX + mon_.x, sy = r.clickDesktopY + mon_.y;
             if (sx != lastSpriteX_ || sy != lastSpriteY_) {
                 sprite_->moveTo(sx, sy);
@@ -1008,9 +1036,15 @@ void TransformModel::presentCursor(const MapResult& r, double level, const Prese
             }
             sprite_->show();
             sprite_->keepOnTop();
+        } else if (appHidPointer_) {
+            handover_.reset();
+            sprite_->hide();
+            hideRealPointer();   // so the pointer the app shows again is never the 1x one
         } else {
             sprite_->hide();   // a shape we cannot draw: fall back to the system pointer
-            if (cursorHidden_) { ShowSystemCursor(TRUE); blanker_->restore(); cursorHidden_ = false; }
+            if (cursorHidden_ || blanker_->blanked()) {
+                ShowSystemCursor(TRUE); blanker_->restore(); cursorHidden_ = false;
+            }
         }
     } else {
         sprite_->hide();
@@ -1020,11 +1054,7 @@ void TransformModel::presentCursor(const MapResult& r, double level, const Prese
             // way Inspect does (blanker for standard shapes, MagShowSystemCursor for app-custom
             // ones).
             if (!ex.drawCursor) {
-                if (!cursorHidden_) {
-                    blanker_->blank();
-                    ShowSystemCursor(FALSE);
-                    cursorHidden_ = true;
-                }
+                hideRealPointer();
             } else if (cursorHidden_ && nativeSession_) {
                 ShowSystemCursor(TRUE);
                 // A restored-but-still pointer stays invisible until a cursor EVENT, so the nudge

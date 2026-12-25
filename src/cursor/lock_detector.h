@@ -21,6 +21,13 @@ inline bool ClipRectConfines(int clipW, int clipH, int monW, int monH) {
     if (monW  <= 0 || monH  <= 0) return false;            // no monitor info: never claim a lock
     return clipW < monW * 9 / 10 || clipH < monH * 9 / 10;
 }
+// Raw motion with a still pointer is the mouselook tell, but a pointer stopped by a wide limit (the
+// screen edge, a work-area clip) looks the same: pushing on it locked a desktop session and left Wind's
+// pointer 49 px from the real one (audit 2026-12-24). A pointer the app still shows is a desktop push;
+// a hidden one keeps the tell, so mouselook that has reached an edge still locks.
+inline bool EdgePushIsFree(bool pinnedAtLimit, bool clipConfined, bool pointerShown) {
+    return pinnedAtLimit && !clipConfined && pointerShown;
+}
 // Inspect replaces whatever clip held the pointer with its 1px freeze. Is the clip it found
 // (left/top/right/bottom, right/bottom exclusive as GetClipCursor reports) worth giving back at
 // the exit (review #494)? Only a real confinement is: a rect inside the virtual screen (vx, vy,
