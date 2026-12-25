@@ -208,6 +208,18 @@ is torn down (`TeardownSession`, a 1x Inspect session included) and the view goe
 engine at 1x instead of freezing the loop; the next active tick enters a fresh transform session.
 Picks go to Transform while the device stays lost (`EnginePickInputs::renderLost`).
 
+## Settled: zoomed with nothing happening
+
+A transform session with a free pointer can only change with the pointer, the level or the tracker's news.
+After 250 ms without any of them, the loop keeps DWM's pace but skips `RunTick`, except once per 50 ms
+(`SettleGate`, `src/core/settle_policy.h`). `SettleActivity` looks at each composite: any message (all raw
+input), the hooks' wake event, a hold, the pointer's place, shape and visibility, the level, and the
+tracker's sequence number. Any of them runs a full tick in that same pass. `RunActiveTick` decides per full
+tick whether the view qualifies (`t.settleOk`): never locked mouselook, Inspect, Anchor to centre, a detached
+view, a glide, a keyboard pan or a zoom on its way to a target, nor the render engine. New state that can
+move the view on its own must clear `settleOk`. The tick after a skip counts as an idle wake, so readouts
+and motion see one frame.
+
 ## Idle: the loop sleeps at 1x
 
 At 1x with nothing in flight the loop sleeps in `MsgWaitForMultipleObjectsEx` on the input

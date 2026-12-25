@@ -44,6 +44,7 @@
 #include "zoom_controller.h"
 #include "view_target.h"
 #include "keyboard_pan.h"
+#include "settle_policy.h"
 #include "idle_policy.h"     // tracking (issue #276): who owns the view
 #include "view_glide.h"      // tracking: glide + target geometry
 #include "detached_view.h"   // tracking: a frame whose view is not centred on the pointer
@@ -296,6 +297,14 @@ struct TickState {
     bool   viewFixed          = false;
     bool   fixedEff           = false;
     bool   prevFixedEff       = false;
+    // Settled zoom (src/core/settle_policy.h).
+    wind::SettleGate settle;
+    bool     settleOk = false;     // the last full tick left a view only the pointer, level or tracker can move
+    POINT    settlePos{};          // what SettleActivity saw at the last pass
+    HCURSOR  settleCursor = nullptr;
+    DWORD    settleFlags = 0;
+    double   settleLvl = 0.0;
+    unsigned settleSeq = 0;
     double outlineIdleSec = 0.0;   // seconds the cursor has been still (drives the outline idle fade)
     double outlineZoneSec = 0.0;   // seconds continuously in the low-zoom band (drives the show dwell)
     HWND   hwnd               = nullptr;       // owning message window (for RegisterHotKey)
@@ -641,6 +650,24 @@ static unsigned IdleNow(TickState& t) {
     for (int vk : kvs) if (vk && (GetAsyncKeyState(vk) & 0x8000)) { ii.anyHold = true; break; }
     ii.wakeHandle = g_input.wakeEvent() != nullptr;
     return wind::IdleWaitMs(ii);
+}
+
+// Zoomed and settled (src/core/settle_policy.h): did anything happen since the last pass that a full tick
+// must see? Cheap: one cursor read, a few atomics, one lock nobody holds for long.
+static bool SettleActivity(TickState& t, bool hadMessage) {
+    CURSORINFO ci{}; ci.cbSize = sizeof(ci);
+    if (!GetCursorInfo(&ci)) return true;
+    auto& st = g_input.state();
+    const unsigned seq = g_track.snapshot().seq;
+    HANDLE wake = static_cast<HANDLE>(g_input.wakeEvent());
+    const bool changed = ci.ptScreenPos.x != t.settlePos.x || ci.ptScreenPos.y != t.settlePos.y ||
+                         ci.hCursor != t.settleCursor || ci.flags != t.settleFlags ||
+                         t.prevLvl != t.settleLvl || seq != t.settleSeq;
+    t.settlePos = ci.ptScreenPos; t.settleCursor = ci.hCursor; t.settleFlags = ci.flags;
+    t.settleLvl = t.prevLvl; t.settleSeq = seq;
+    return changed || hadMessage || (wake && WaitForSingleObject(wake, 0) == WAIT_OBJECT_0) ||
+           st.inHeld.load() || st.outHeld.load() || g_input.anyBoundKeyPressed() ||
+           st.wheelSteps.load(std::memory_order_relaxed) != 0 || t.quickZoomHotkey.load();
 }
 
 static double QpcMs(const TickState& t, long long a, long long b) {
@@ -2701,6 +2728,9 @@ static void RunActiveTick(TickState& t, double lvl, double dt, bool zoomed, bool
     InstantHybridSwitch(t, enterActive, inspect, fgTick, fsCover, fgBorderless, liftIfTransform);
     PresentExtras ex = BuildPresentExtras(t, lvl, dt, zoomed, inspect, fsGame, wallNeeded, freeCursor,
                                           gameCursor, dragFollow, curDx, curDy, rawDx, rawDy, r);
+    t.settleOk = zoomed && !inspect && freeCursor && !gameCursor && t.model == t.mTransform && !t.fixedEff &&
+                 !t.viewDetached && !t.glide.active && !t.keyPan.active() && !t.postInspectHold &&
+                 !t.zoom.hasTarget() && !ex.warmAllowed;
     const bool doPresent = PaceAndPresent(t, ex, r, lvl, dt, zoomed, fsGame, enterActive);
     RevealAndHandover(t, enterActive, fsGame);
     AssertGameInspectSteal(t, inspect);
@@ -2810,6 +2840,7 @@ static void WriteTestTelemetry(TickState& t, const LARGE_INTEGER& now, double dt
 }
 
 static void RunTick(TickState& t) {
+    t.settleOk = false;   // RunActiveTick sets it
     TickWorkTimer workTimer(t);
     const TickClock clk = BeginTick(t);
     const LARGE_INTEGER now = clk.now;
@@ -3563,7 +3594,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // MagSetFullscreenTransform and back up DWM's desktop-transform queue (~1-2 s of view lag).
     while (running) {
         MSG msg;
+        bool hadMessage = false;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            hadMessage = true;
             if (msg.message == WM_QUIT) { running = false; break; }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -3746,8 +3779,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             }
         }
 
-        RunTick(ts);
-
+        // A skipped pass leaves ts.prev alone, and the next full tick counts as a wake: wall-clock gates get
+        // the real time, everything that moves gets one frame (BeginTick).
+        const bool gated = dwmPaces && ts.settleOk;
+        if (ts.settle.runTick({ gated, gated && SettleActivity(ts, hadMessage) }, GetTickCount64())) {
+            RunTick(ts);
+        } else {
+            ts.wokeFromIdle = true;
+        }
 
         if (dwmPaces) {
             LARGE_INTEGER fa; QueryPerformanceCounter(&fa);
