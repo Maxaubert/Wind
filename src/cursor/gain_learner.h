@@ -63,6 +63,11 @@ public:
         stale_ = true;
         if (n_[b] == 0) { gain_[b] = g; n_[b] = 1; }
         else            { gain_[b] += (g - gain_[b]) * kAlpha; if (n_[b] < 1000000) ++n_[b]; }
+        // Windows' curve never falls, so a bin that disagrees with this fresh lesson is from an older
+        // pointer setting: it loses weight, or it would pull the relearned bins off (curve()).
+        for (int i = 0; i < kBins; ++i)
+            if (n_[i] > 1 && ((i < b && gain_[i] > gain_[b]) || (i > b && gain_[i] < gain_[b])))
+                n_[i] = (int)(n_[i] * (1.0 - kAlpha)) > 1 ? (int)(n_[i] * (1.0 - kAlpha)) : 1;
     }
 
     // Gain to apply to a locked-regime packet arriving at `counts` mickeys over `dtMs`.
@@ -100,12 +105,11 @@ public:
     // Pure string I/O here; the caller owns the file.
     void serialize(char* out, int cap) const {
         int off = 0;
-        const double* gain = curve();
         for (int i = 0; i < kBins && off < cap - 32; ++i) {
             int w = 0;
             // %g keeps it short; counts capped on write so an ancient file cannot pin the EMA
             const int nc = n_[i] > 1000 ? 1000 : n_[i];
-            w = snprintf(out + off, (size_t)(cap - off), "%.6g %d\n", gain[i], nc);
+            w = snprintf(out + off, (size_t)(cap - off), "%.6g %d\n", gain_[i], nc);
             if (w <= 0) break;
             off += w;
         }
@@ -127,15 +131,13 @@ public:
         }
         for (int i = 0; i < kBins; ++i) { gain_[i] = g[i]; n_[i] = c[i]; }
         stale_ = true;
-        const double* gain = curve();
-        for (int i = 0; i < kBins; ++i) gain_[i] = gain[i];
         return true;
     }
 
 private:
     static double binPos(double rate) {
         if (rate <= kMinRate) return 0.0;
-        if (rate >= kMaxRate) return (double)(kBins - 1);
+        if (rate >= kMaxRate) return (double)kBins;   // past the last centre: bin 11 in full
         // log-spaced: pointer ballistics vary most at low speed, so low bins must be narrow
         const double t = std::log(rate / kMinRate) / std::log(kMaxRate / kMinRate);
         return t * kBins;
@@ -155,7 +157,7 @@ private:
 
     // The learned bins as a curve that never falls: neighbours in the wrong order share their weighted
     // mean (pool adjacent violators). Unlearned bins keep their value and are skipped. The lessons in
-    // gain_ stay as measured, so a changed pointer setting still re-converges bin by bin.
+    // gain_ (and the saved file) stay as measured.
     const double* curve() const {
         if (!stale_) return curve_;
         double v[kBins], w[kBins]; int len[kBins], at[kBins], learned = 0, m = 0;
