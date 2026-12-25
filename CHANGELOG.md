@@ -3,6 +3,10 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version. See `docs/architecture/11-build-test-release.md`.
 
+## 0.35.4
+
+- Following the text cursor while zoomed in uses less CPU, most of all while you move the mouse and are not typing.
+
 ## 0.35.3
 
 - With the Wind cursor (Mouse tracking = Wind), the pointer no longer blinks when you zoom in or out.

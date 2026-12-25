@@ -17,4 +17,16 @@ inline unsigned CaretPollMs(bool active, bool wantCaret, bool fast) {
     if (!active || !wantCaret) return 0;
     return fast ? kCaretPollFastMs : kCaretPollSlowMs;
 }
+// The system-wide "something moved" event hook is wanted only while the fast poll is: it fires for every
+// moving window and caret on the desktop, and a caret is only followed near a key. The slow poll finds
+// the rest (audit 2026-12-24).
+inline bool CaretMoveHookWanted(bool active, bool wantCaret, bool fast) {
+    return CaretPollMs(active, wantCaret, fast) == kCaretPollFastMs;
+}
+// May a backstop poll reuse the focused element it found last time? Only for the same focus change and
+// foreground window, and never longer than this: some apps move the focus without telling anyone.
+inline constexpr unsigned long long kHeldFocusMs = 1000;
+inline bool HeldFocusUsable(bool fromPoll, bool sameFocus, bool sameWindow, unsigned long long ageMs) {
+    return fromPoll && sameFocus && sameWindow && ageMs < kHeldFocusMs;
+}
 }  // namespace wind

@@ -461,8 +461,8 @@ struct FocusRun {
     bool lookupStuckLogged = false;
     FocusHandler* fh = nullptr;
     HWINEVENTHOOK h1 = nullptr, h2 = nullptr, h3 = nullptr;
-    // LOCATIONCHANGE fires for every moving window and caret system-wide: installed only while the
-    // tracker is active (zoomed), never at 1x (#71). The caret backstop poll likewise.
+    // LOCATIONCHANGE fires for every moving window and caret system-wide: installed only while zoomed
+    // and near a key (CaretMoveHookWanted), never at 1x (#71).
     HWINEVENTHOOK h4 = nullptr;
     HWINEVENTHOOK h5 = nullptr;   // shell panels (#283, #492): always on, it fires only on cloaking
     HWINEVENTHOOK h6 = nullptr;   // keyboard layout menu (#569): always on, show/hide
@@ -470,6 +470,10 @@ struct FocusRun {
     unsigned pollMs = 0;          // the armed interval, 0 = none
     ULONGLONG freshUntil = 0;     // polls before this skip the poll caches
     void rearmPoll(bool on) {
+        const bool moveHook = wind::CaretMoveHookWanted(on, wantCaret_.load(), fastPoll_.load());
+        if (moveHook && !h4)
+            h4 = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, FocusTrackImpl::OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        if (!moveHook && h4) { UnhookWinEvent(h4); h4 = nullptr; }
         const unsigned want = wind::CaretPollMs(on, wantCaret_.load(), fastPoll_.load());
         if (want == pollMs) return;
         // A key after a pause: the first polls must not repeat an answer cached before it.
@@ -480,9 +484,7 @@ struct FocusRun {
     }
     void retune(bool on) {
         if (on) ensureUia();
-        if (on && !h4)
-            h4 = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, FocusTrackImpl::OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        if (!on && h4) { UnhookWinEvent(h4); h4 = nullptr; }
+        else dropHeld();
         rearmPoll(on);
     }
     bool pendingFocus = false, pendingCaret = false;
@@ -496,6 +498,13 @@ struct FocusRun {
     // arrow keys. focusGen advances the moment a focus event ARRIVES (not when it is resolved), so
     // the backstop poll cannot publish the new field's caret in the 30 ms before that.
     unsigned focusGen = 0, caretGen = ~0u;
+    // The focused element the last lookup found, reused by the backstop polls (HeldFocusUsable): the
+    // lookup is a cross-process round trip, and it ran 10 to 60 times a second for the same answer.
+    IUIAutomationElement* heldEl = nullptr;
+    unsigned heldGen = 0;
+    HWND heldFg = nullptr;
+    ULONGLONG heldAt = 0;
+    void dropHeld() { if (heldEl) { heldEl->Release(); heldEl = nullptr; } }
     RECT lastCaret{};
     // The control the current baseline belongs to. A focus event for that same control is a
     // repeat, not a change (focus_identity.h); an activation (zoom-in) clears it, so a zoom-in
@@ -704,6 +713,7 @@ struct FocusRun {
         // Slow-resolve log (#365 diagnosis): a cross-process call that blocks stalls ALL tracking.
         const ULONGLONG rs0 = GetTickCount64();
         IUIAutomationElement* el = nullptr;
+        bool reused = false;                        // el is the held element, not a fresh lookup
         RECT b{};                                   // the focused element's bounds (empty = unknown)
         // An app with a classic Win32 caret needs no UIA at all while focus-following is off: that
         // caret wins in findCaret anyway. Skipping the lookup matters: GetFocusedElement blocked
@@ -716,7 +726,15 @@ struct FocusRun {
         if (win32Only) GetWindowRect(cgi.hwndCaret, &b);
         else if (focusLookup && !(java && !wantFocus_.load())) {   // a Java caret comes from the bridge: no cross-process lookup unless focus-following needs it
             bool timedOut = false;
-            el = focusLookup->get(150, timedOut, focusGen);
+            const ULONGLONG hn = GetTickCount64();
+            // Never for the 150 ms after a focus change: some apps announce it before they have moved.
+            if (heldEl && hn >= freshUntil && wind::HeldFocusUsable(fromPoll, heldGen == focusGen, heldFg == fg, hn - heldAt)) {
+                el = heldEl; el->AddRef(); reused = true;
+            } else {
+                dropHeld();
+                el = focusLookup->get(150, timedOut, focusGen);
+                if (el) { heldEl = el; el->AddRef(); heldGen = focusGen; heldFg = fg; heldAt = hn; }
+            }
             if (timedOut && !lookupStuckLogged && log_.load())
                 wind::Log(wind::LogLevel::Info, "track", "focused element lookup not answered in 150 ms: resolving without UIA");
             lookupStuckLogged = timedOut;
@@ -724,7 +742,11 @@ struct FocusRun {
         const ULONGLONG rs1 = GetTickCount64();
         const bool focusUnanswered = focusChanged && wantFocus_.load() && !win32Only && !java &&
                                      focusLookup && !el;
-        if (el && FAILED(el->get_CurrentBoundingRectangle(&b))) b = RECT{};
+        if (el && FAILED(el->get_CurrentBoundingRectangle(&b))) {
+            b = RECT{}; dropHeld();   // gone: look again
+            // Hung, perhaps: each further call on it could wait out the UIA timeout on this thread.
+            if (reused) { el->Release(); el = nullptr; }
+        }
         bool focusPublished = false;   // this focus change reached publish() (a same-rect repeat counts)
         // 1. A focus change: follow the focused control (if wanted). Its caret becomes the baseline.
         //    A container-sized focus (the page after leaving a text box, a pane, the window) is not
@@ -915,6 +937,7 @@ void FocusRun::messageLoop(MSG& m) {
             if (m.wParam == EVENT_OBJECT_FOCUS || m.wParam == EVENT_SYSTEM_FOREGROUND || m.wParam == EVENT_SYSTEM_MENUPOPUPSTART) {
                 pendingFocus = true;
                 ++focusGen;          // at ARRIVAL: see the baseline note above resolve
+                freshUntil = GetTickCount64() + 150;
             } else if (m.wParam == 0) {
                 pendingCaret = true;
                 ++focusGen;          // (re)activation: the caret found now is a baseline too
@@ -956,6 +979,7 @@ void FocusRun::tearDown() {
     for (HWINEVENTHOOK h : { h1, h2, h3, h4, h5, h6 }) if (h) UnhookWinEvent(h);
     if (uia && fh) uia->RemoveFocusChangedEventHandler(fh);
     if (fh) fh->Release();
+    dropHeld();
     focusLookup.reset();
     if (uia) uia->Release();
     CoUninitialize();
