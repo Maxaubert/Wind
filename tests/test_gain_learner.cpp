@@ -3,6 +3,7 @@
 #include "../third_party/doctest.h"
 #include "gain_learner.h"
 #include <cmath>
+#include <initializer_list>
 
 using namespace wind;
 
@@ -105,4 +106,49 @@ TEST_CASE("gain is interpolated between bins, not stepped") {
     const double a = g.gainFor(28.0, 7.0);
     const double b = g.gainFor(32.0, 7.0);
     CHECK(std::abs(a - b) < 0.5);
+}
+
+
+TEST_CASE("the replayed curve never falls as the hand speeds up") {
+    // The spoiled file of 2026-12-24: slow motion was replayed faster than quick motion.
+    GainLearner g;
+    REQUIRE(g.deserialize("1.58736 1000\n1.43268 1000\n1.05874 1000\n0.748006 1000\n0.661394 1000\n0.381863 1000\n"
+                          "1.08135 1000\n1.6477 1000\n1.94565 1000\n1.89982 1000\n1.49391 87\n0.797498 36\n"));
+    double last = 0.0;
+    for (double rate = 0.25; rate < 200.0; rate *= 1.1) {
+        const double v = g.gainFor(rate * 7.0, 7.0);
+        CHECK(v >= last - 1e-9);
+        CHECK(v > 0.9); CHECK(v < 2.0);
+        last = v;
+    }
+    char buf[1024]; g.serialize(buf, sizeof(buf));
+    GainLearner h; REQUIRE(h.deserialize(buf));
+    CHECK(h.gainFor(100.0, 7.0) == doctest::Approx(g.gainFor(100.0, 7.0)).epsilon(0.001));
+}
+
+TEST_CASE("a rising curve is left as it was learned") {
+    GainLearner g;
+    for (int i = 0; i < 300; ++i) { g.observe(5.0, 5.0, 7.0); g.observe(30.0, 60.0, 7.0); g.observe(150.0, 600.0, 7.0); }
+    char buf[1024]; g.serialize(buf, sizeof(buf));
+    GainLearner h; REQUIRE(h.deserialize(buf));
+    for (double c : { 5.0, 12.0, 30.0, 80.0, 150.0 }) CHECK(h.gainFor(c, 7.0) == doctest::Approx(g.gainFor(c, 7.0)));
+    CHECK(g.gainFor(150.0, 7.0) == doctest::Approx(4.0).epsilon(0.06));
+}
+
+TEST_CASE("a halved pointer speed is replayed where it was relearned, old bins or not") {
+    GainLearner g;
+    for (int i = 0; i < 1500; ++i) for (double c : { 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 300.0 }) g.observe(c, c * 2.0, 7.0);
+    for (int i = 0; i < 300; ++i) for (double c : { 16.0, 32.0, 64.0 }) g.observe(c, c, 7.0);
+    CHECK(g.gainFor(32.0, 7.0) == doctest::Approx(1.0).epsilon(0.05));
+    CHECK(g.gainFor(16.0, 7.0) == doctest::Approx(1.0).epsilon(0.05));
+    char buf[1024]; g.serialize(buf, sizeof(buf));
+    GainLearner h; REQUIRE(h.deserialize(buf));
+    CHECK(h.gainFor(32.0, 7.0) == doctest::Approx(1.0).epsilon(0.05));
+}
+
+TEST_CASE("made-up raw input: no device behind it, unless a touchpad could be") {
+    CHECK(RawInputMadeUp(false, false));
+    CHECK_FALSE(RawInputMadeUp(true, false));
+    CHECK_FALSE(RawInputMadeUp(false, true));
+    CHECK_FALSE(RawInputMadeUp(true, true));
 }

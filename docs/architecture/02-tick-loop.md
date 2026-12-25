@@ -167,7 +167,10 @@ when one engine failed to init). The restart-only keys need a restart, see
 - **Locked** applies when `LockDetector` says a game owns the pointer, see [07](07-cursor.md). A
   forced lock (`appMouseLocked`, the `warpLock` zoom-in seed) goes through the detector
   (`seedLock()`). Free ticks teach `GainLearner` the OS's real input-to-output pointer ratio per
-  speed, and the locked pan replays it, so a locked game pans at desktop-cursor speed.
+  speed, and the locked pan replays it, so a locked game pans at desktop-cursor speed. The replayed curve
+  never falls with speed (`curve()`), and a tick with raw input no device sent (`RawInputMadeUp`: a program
+  moving the mouse) teaches nothing. A precision touchpad has no device handle either, so a PC with one
+  accepts all input. Saved in `learned_gain2.txt` next to the logs (`learned_gain.txt` is from before 0.35.5).
 - **Tracking** overrides the result afterwards: caret, focus or mouse-edge mode can detach the view
   from the pointer (`t.viewDetached`), see [07](07-cursor.md). Anchor to centre (`t.fixedEff`) does
   the same with a fixed centre and drops the delta of every regime.

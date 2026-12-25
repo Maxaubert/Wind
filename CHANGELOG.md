@@ -3,6 +3,11 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version. See `docs/architecture/11-build-test-release.md`.
 
+## 0.35.5
+
+- The pan speed Wind learns from your mouse, used in games that hold the mouse and in Inspect, can no longer be spoiled by programs that move the mouse for you.
+- A quicker hand movement never pans slower than a slow one. Wind learns your mouse speed again once after this update, from normal use while zoomed in.
+
 ## 0.35.4
 
 - Following the text cursor while zoomed in uses less CPU, most of all while you move the mouse and are not typing.
