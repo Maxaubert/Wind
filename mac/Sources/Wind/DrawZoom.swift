@@ -193,6 +193,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             startWatchdog()
             idleStop?.cancel(); idleStop = nil
             // A warm stream already has the screen: show it at once (a cold start takes ~80 ms).
+            drainNewest()
             haveFrame = hasFrame
             pendingCapture = false
             if latest != nil {
@@ -323,6 +324,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// The newest captured frame onto the layer (inside the caller's transaction).
     private func showCapture() {
+        drainNewest()
         guard let l = latest else { return }
         image.contents = l; shownBuffer = latestBuffer
         pendingCapture = false; captureStale = false
@@ -683,7 +685,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         generation += 1
         starting = false                             // a start in flight is dropped (its generation is old); a new one may begin (MB22)
         latest = nil; latestBuffer = nil; captureStale = false
-        capLock.lock(); capPrev = nil; capLock.unlock()
+        capLock.lock(); capPrev = nil; capNewest = nil; capLock.unlock()
         inFlight = nil; encodedView = nil
         upscaler?.release()
         if let s = stream { stream = nil; s.stopCapture { _ in } }
@@ -814,6 +816,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private func layout() {
         guard let screen = NSScreen.screens.first else { return }
         let W = screen.frame.width, H = screen.frame.height
+        drainNewest()
         if visible { publishCapView(Upscaler.view(center: center, scale: scale, size: screen.frame.size), size: screen.frame.size, px: Double(latest?.width ?? Int(W * screen.backingScaleFactor)) / W) }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         cursorLayer.magnificationFilter = activeScaling == .nearest ? .nearest : .linear   // xBR without its pass is Nearest
@@ -1024,6 +1027,20 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             return out
         }
         let cmp = changedInView(pb, dirty: dirty)
+        // A frame that changed nothing in a shown view waits here for whoever reads it next (drainNewest) instead
+        // of a main-thread hop per frame; one still goes every 100 ms.
+        let now = CACurrentMediaTime()
+        capLock.lock()
+        if !cmp.changed && cmp.view != nil && now - capHopAt < 0.1 {
+            capNewest = (s, pb, surf)
+            #if WIND_TEST_CHANNEL
+            capCounts[4] += 1
+            #endif
+            capLock.unlock()
+            return
+        }
+        capHopAt = now; capNewest = nil
+        capLock.unlock()
         DispatchQueue.main.async {
             guard self.stream === s else { return }    // a stopped stream's late frames are dropped
             // Compared against a view that has moved since (the tick published a new one after this frame was
@@ -1167,6 +1184,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// The picture again after the filter changed: the captured frame on the layer, or a pass of Wind's own.
     private func refreshPicture() {
+        drainNewest()
         guard visible, haveFrame, latest != nil else { layout(); return }
         if gpu { encodedView = nil; layout(); presentNow(); return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -1189,6 +1207,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// A pass for the current view, shown now: the first frame, a new captured frame while the view is
     /// still, a filter change. Waits for the GPU (1-2 ms); a tick never does (gpuTick).
     @discardableResult private func presentNow() -> Bool {
+        drainNewest()
         guard let u = upscaler, let src = latest, let screen = NSScreen.screens.first else { return false }
         if let f = inFlight { f.buffer.waitUntilCompleted(); inFlight = nil }   // superseded by this one
         let uv = Upscaler.view(center: center, scale: scale, size: screen.frame.size)
@@ -1275,6 +1294,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// and always on the right desktop point); a still view draws them as they are now.
     private func gpuTick(_ now: Drawn) -> Drawn {
         defer { prevTick = now }
+        drainNewest()
         guard let u = upscaler, let src = latest, let screen = NSScreen.screens.first else { return now }
         if let f = inFlight {
             inFlight = nil
@@ -1310,9 +1330,23 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     nonisolated(unsafe) private var capView: CGRect?
     nonisolated(unsafe) private var capPrev: CVPixelBuffer?
     nonisolated(unsafe) private var capMovedAt = 0.0     // when capView last changed (CACurrentMediaTime)
+    // A still view got about 120 frames a second that changed nothing in it, each a main-thread hop that only
+    // swapped `latest`. The newest such frame is kept here, and taken by the next reader of `latest` on main
+    // (drainNewest); one hop still goes every 100 ms (capHopAt: the last one).
+    nonisolated(unsafe) private var capNewest: (stream: SCStream, buffer: CVPixelBuffer, surface: IOSurface)?
+    nonisolated(unsafe) private var capHopAt = 0.0
     // The capture's colour space (from the surfaces' IOSurfaceColorSpace before it is taken off), for the xBR drawable.
     nonisolated(unsafe) private var capColorSpaceValue: CFTypeRef?
     nonisolated(unsafe) private var capColorSpace: CGColorSpace?
+
+    /// Main thread: the newest captured frame the capture queue kept back (nothing new in the view) becomes `latest`,
+    /// as its hop would have made it. Called by every reader of `latest`.
+    private func drainNewest() {
+        capLock.lock(); let n = capNewest; capNewest = nil; capLock.unlock()
+        guard let n, n.stream === stream else { return }
+        latestBuffer = n.buffer; latest = n.surface
+        if visible && haveFrame && !gpu { captureStale = true }
+    }
 
     /// Main thread: where the view is, for changedInView (nil: every frame counts).
     private func publishCapView(_ uv: Upscaler.View?, size: CGSize, px: Double) {
@@ -1351,11 +1385,11 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         return (changed, view)
     }
     #if WIND_TEST_CHANNEL
-    nonisolated(unsafe) private var capCounts = [0, 0, 0, 0]
+    nonisolated(unsafe) private var capCounts = [0, 0, 0, 0, 0]
     /// Capture frames since launch: all, full-screen dirty, dirty in the view, changed in the view (every frame while it moves).
     var captureCounts: [String: Int] {
         capLock.lock(); defer { capLock.unlock() }
-        return ["frames": capCounts[0], "fullDirty": capCounts[1], "hitsView": capCounts[2], "changed": capCounts[3]]
+        return ["frames": capCounts[0], "fullDirty": capCounts[1], "hitsView": capCounts[2], "changed": capCounts[3], "kept": capCounts[4]]
     }
     #endif
     private func changedInView(_ pb: CVPixelBuffer, prev: CVPixelBuffer?, view: CGRect?, dirty: [CGRect]?) -> Bool {

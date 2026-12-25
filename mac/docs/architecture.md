@@ -1189,6 +1189,9 @@ does not touch Render.
   While the view moves (and for 25 ms after) the compare is skipped and every frame counts as changed: each
   goes up anyway then, and the buffer locks and memcmp were most of the capture queue (24 ms/s on a steady
   pan, 2.3 without, 2026-12-24).
+  A frame that changed nothing in a shown view makes no main-thread hop: the capture queue keeps the newest
+  one (`capNewest`) and every reader of `latest` takes it first (`drainNewest`); one hop still goes every
+  100 ms. A still 6x view's main thread went from 5.6-7.2 to 1.4-1.6 ms/s (2026-12-25).
   A frame compared against a view the tick has moved since counts as changed (a change in the strip just
   come into view stayed stale once the view stopped); `e2e_draw.py` checks a change in a still view and one
   outside it that the view then pans onto, in both modes (`scalecard patch`).
