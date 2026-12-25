@@ -364,7 +364,10 @@ builds the focus key after a focus change (`buildFocusKey`), swaps a suspect UIA
   after the last key event (`setFastPoll`, from the tick), then every 100 ms. A caret is followed only
   within 1 s of a key, so faster polling is wasted cross-process work. It never stops: the slow poll
   keeps the last caret current, so a scroll is not published as typing at the next key. For 150 ms
-  after the change to fast, polls skip the poll caches below. No timer with `trackCaret=0`.
+  after the change to fast, polls skip the poll caches below. No timer with `trackCaret=0`. The
+  LOCATIONCHANGE hook follows the same clock (`CaretMoveHookWanted`): it fires for every moving window
+  on the desktop. Polls also reuse the focused element for up to 1 s (`HeldFocusUsable`), unless the
+  focus or window changed or the element stopped answering.
 - **A focus event for the same control is not a focus change** (`src/track/focus_identity.h`). Notepad
   and VS Code fire them while typing, about three per app switch, and each used to re-baseline, so
   the first second of typing after a switch was not followed. Same foreground window, same focus

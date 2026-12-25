@@ -22,3 +22,19 @@ TEST_CASE("caret poll: never stops while the caret is tracked, no timer otherwis
         CHECK(CaretPollMs(false, false, fast) == 0u);
     }
 }
+
+TEST_CASE("caret move hook: only zoomed, with the caret followed, near a key") {
+    CHECK(CaretMoveHookWanted(true, true, true));
+    CHECK_FALSE(CaretMoveHookWanted(true, true, false));
+    CHECK_FALSE(CaretMoveHookWanted(true, false, true));
+    CHECK_FALSE(CaretMoveHookWanted(false, true, true));
+}
+
+TEST_CASE("held focus: polls reuse it for one focus and window, at most a second") {
+    CHECK(HeldFocusUsable(true, true, true, 0));
+    CHECK(HeldFocusUsable(true, true, true, 999));
+    CHECK_FALSE(HeldFocusUsable(true, true, true, 1000));
+    CHECK_FALSE(HeldFocusUsable(false, true, true, 0));   // an event always looks again
+    CHECK_FALSE(HeldFocusUsable(true, false, true, 0));
+    CHECK_FALSE(HeldFocusUsable(true, true, false, 0));
+}
