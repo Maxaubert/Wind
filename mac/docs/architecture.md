@@ -904,6 +904,16 @@ magnified in a click-through overlay (level screenSaver+1) above everything (`Dr
 - **Cursor**: the real cursor is made transparent (`SkyLight.forceHidden`, `ClearCursor`) and the app's
   current cursor (arrow, I-beam, ...) is drawn, scaled by the level, at the pointer.
   Wind's other hide/show calls only decide whether the drawn cursor shows.
+- **No background mouse moves** (2026-12-24, Backdrop too): once the pointer is inside the full-screen
+  overlay, AppKit sets bit 0x20 (mouse moved) of Wind's background event mask
+  (`-[NSWindow _updateMouseMovedState]` from tracking-area enter/exit routing; `ignoresMouseEvents` does not
+  stop it), so every pointer move came to Wind as an NSEvent it never used (825/s at a 1000 Hz pan; the
+  NSEventThread alone took about 30 ms/s). A local monitor in `DrawZoom` takes the bit off with
+  `SkyLight.setBackgroundMoves(false)` at the first move while the overlay is up, and swallows the moves
+  until then (2-4 per session measured). No polling: a move is the sign AppKit set it again. While the menu
+  bar panel or Settings is open the bit stays (`DrawZoom.keepMoves`), and their opening gives it back
+  (`wantMoves`); the overlay's orderOut clears it as before. Measured A/B, load 2.4-4.7: Backdrop 1000 Hz pan
+  123-127 -> 55-62 ms/s, 125 Hz 60 -> 42-51; Render 1000 Hz 132 -> 61-65, 125 Hz 70-71 -> 54-55.
 
 ### The real cursor while Wind draws its own: transparent, not hidden (2026-11-02)
 Owner: notification banners showed no hover (no close button) while zoomed, other hover did.

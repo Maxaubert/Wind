@@ -118,6 +118,7 @@ final class MenuBarPanelController: NSObject, WKScriptMessageHandler, WKNavigati
         let front = NSWorkspace.shared.frontmostApplication
         previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
         NSApp.activate()
+        DrawZoom.wantMoves()                      // its hover while zoomed when macOS keeps another app active
         if pageHeight > 0 {
             show(p)
         } else {

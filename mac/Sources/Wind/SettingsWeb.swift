@@ -91,6 +91,7 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, WKNaviga
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
+        DrawZoom.wantMoves()                            // page hover while zoomed with another app in front
     }
 
     /// Keep an open window in step with config changes made elsewhere (menu, text editor).

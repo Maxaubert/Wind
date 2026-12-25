@@ -129,6 +129,51 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     nonisolated(unsafe) private static var beat = CACurrentMediaTime()
     nonisolated(unsafe) private static var overlayUp = false
 
+    // Background mouse moves. AppKit asks WindowServer for every pointer move once the pointer is inside the
+    // overlay (SkyLight.setBackgroundMoves), and Wind never uses them: it pans from its event tap. Taking the
+    // bit off while the overlay is up cut a 1000 Hz pan from 137 to 63 ms/s on Backdrop and 173 to 102 on
+    // Render (NSEventThread 30 ms/s to 0), 125 Hz Backdrop 64 to 52 (2026-12-24). The moves themselves say
+    // when AppKit has set it again, so there is no polling: the first one clears it. AppKit's orderOut in
+    // hide() clears the bit on its own; the panel and Settings opening give it back (wantMoves).
+    /// A Wind window that needs pointer moves while Wind is in the background is open (the menu bar panel's
+    /// hover, the Settings page). Set by AppDelegate.
+    nonisolated(unsafe) static var keepMoves: () -> Bool = { false }
+    nonisolated(unsafe) private static var movesMonitor: Any?
+    nonisolated(unsafe) private static var movesDropped = false
+    nonisolated(unsafe) private static var movesCheckedAt = 0.0
+    #if WIND_TEST_CHANNEL
+    /// Times Wind took the bit off, and the moves it swallowed meanwhile (state drawMoveDrops).
+    nonisolated(unsafe) static var moveDrops = (cleared: 0, swallowed: 0)
+    #endif
+    private static func watchMoves() {
+        guard movesMonitor == nil else { return }
+        movesMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { e in
+            guard DrawZoom.overlayUp, !DrawZoom.keepMoves() else { return e }
+            #if WIND_TEST_CHANNEL
+            DrawZoom.moveDrops.swallowed += 1
+            #endif
+            // At most 20 mask reads a second: moves also come while Wind is the active app, where the
+            // background bit is already off and a read per move would be a WindowServer call each.
+            let now = CACurrentMediaTime()
+            if now - DrawZoom.movesCheckedAt >= 0.05 {
+                DrawZoom.movesCheckedAt = now
+                if SkyLight.setBackgroundMoves(false) {
+                    DrawZoom.movesDropped = true
+                    #if WIND_TEST_CHANNEL
+                    DrawZoom.moveDrops.cleared += 1
+                    #endif
+                }
+            }
+            return nil
+        }
+    }
+    /// The panel or Settings opened: give the bit back if Wind took it while AppKit still wants it.
+    static func wantMoves() {
+        guard movesDropped else { return }
+        movesDropped = false
+        SkyLight.setBackgroundMoves(true)
+    }
+
     /// The view: centre in desktop points (top-left origin, fractional), scale > 1 shows it.
     func set(center c: CGPoint, scale s: Double) {
         if s <= 1.0001 { hide(); return }
@@ -162,6 +207,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             // and NSCursor.currentSystem each waited 2-8 ms on WindowServer in the first zoom tick.
             if haveFrame { CATransaction.begin(); CATransaction.setDisableActions(true); cursorShape(); CATransaction.commit(); lastCursorCheck = CACurrentMediaTime(); takeCursor() }
             window?.orderFrontRegardless()
+            DrawZoom.watchMoves()
             // Above password prompts too: they are captured like any window and then drawn magnified
             // once, and clicks land on them where drawn (the drawn cursor maps onto the real pointer).
             // Off the main thread: the two WindowServer calls took 3-6 ms in the first zoom tick, which
@@ -337,6 +383,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         keepAlive?.invalidate(); keepAlive = nil
         DrawZoom.overlayUp = false
         window?.orderOut(nil)
+        DrawZoom.movesDropped = false                   // AppKit's orderOut takes the bit off itself
         SkyLight.forceHidden = false
         SkyLight.restoreWanted()                        // the real cursor as Wind wants it at 1x
         scheduleIdleStop()

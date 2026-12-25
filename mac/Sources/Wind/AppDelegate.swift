@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HIDGain.restoreSaved()
         Watchdog.spawn()
         Updater.cleanUpAfterUpdate()
+        DrawZoom.keepMoves = { [unowned self] in panel.isOpen || settingsWindow.isOpen }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = AppDelegate.statusIcon()
         statusItem.button?.imagePosition = .imageLeading
@@ -576,7 +577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "health": ["leaks": Health.leaksSinceLaunch, "leaking": Health.leaking, "log": Health.url.path],
             "windCursor": mag.windCursorAt.map { [$0.x, $0.y] } ?? [],
             "cursorCovered": mag.cursorCovered ?? 0, "handedOver": DrawZoom.handedOver, "drawCapturing": DrawZoom.shared.capturing,
-            "drawHiddenFromCapture": DrawZoom.hiddenFromCapture, "drawFrames": DrawZoom.shared.frames, "drawCapture": DrawZoom.shared.captureCounts, "moveEvents": MoveEventProbe.state, "queueCpuMs": QueueCPU.ms,
+            "drawHiddenFromCapture": DrawZoom.hiddenFromCapture, "drawFrames": DrawZoom.shared.frames, "drawCapture": DrawZoom.shared.captureCounts, "moveEvents": MoveEventProbe.state, "drawMoveDrops": ["cleared": DrawZoom.moveDrops.cleared, "swallowed": DrawZoom.moveDrops.swallowed], "queueCpuMs": QueueCPU.ms,
             "windCursorWindow": mag.windCursor.serverBounds.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? [],
             "cross": mag.crosshairAt.map { [$0.x, $0.y] } ?? [],
             "shot": shotState(),
