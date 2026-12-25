@@ -167,6 +167,7 @@ private:
     bool magUp_ = false;
     bool nativePref_ = false;                        // txNativeCursor (#463): the next session's kind
     bool nativeSession_ = true;                      // latched at zoom-in; false = legacy sprite session
+    CursorSprite::ShapeStatus spriteShape_ = CursorSprite::ShapeStatus::Hidden;   // leadSprite's verdict, for presentCursor
     int  lastSpriteX_ = INT_MIN, lastSpriteY_ = INT_MIN;   // dedup the legacy sprite move
     // Native cursor (issue #369). nativePrimed_: the context's one public write that makes DWM
     // draw the real pointer magnified (the fallback when the cursor lens could not be built).
@@ -212,6 +213,9 @@ private:
     // The transform to write: edge floor, ComputeMagTransform, 16-bit backstop, tdrTest probe.
     MagTransform writeSiteTransform(double srcL, double srcT, double applyLevel, const Config& cfg);
     void switchDwmCentre(double applyLevel, const PresentExtras& ex);
+    // Legacy sprite session: read the shape and move the sprite, before the view write (#682).
+    bool spriteDraws(double level, const PresentExtras& ex) const;
+    void leadSprite(const MapResult& r, double level, const PresentExtras& ex);
     // The transform write and the warm pulse; returns whether the values changed this tick.
     bool writeAndWarm(const MagTransform& m, double applyLevel, bool ramping, const Config& cfg,
                       const PresentExtras& ex, bool& txWroteThisTick, bool& trChanged, bool& trWarm);

@@ -3,6 +3,10 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version. See `docs/architecture/11-build-test-release.md`.
 
+## 0.35.7
+
+- With the Wind cursor (Mouse tracking = Wind), the pointer no longer flickers behind the centre while you pan zoomed in.
+
 ## 0.35.6
 
 - Zoomed in with the mouse and keyboard at rest, Wind uses about half as much processor time.

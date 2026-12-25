@@ -58,7 +58,7 @@ describe the same rect.
 `TransformModel::present` runs one zoomed tick as a fixed sequence of private steps (declared in
 `src/transform/transform_model.h` in call order): `resolveLevel` (step cap, smooth-zoom ladder, held ramp
 steps), `applySamplingMode`, `writeSiteTransform` (edge floor and the 16-bit backstop),
-`switchDwmCentre`, then, unless the click pauses writes, `writeAndWarm` (the transform write and
+`switchDwmCentre`, `leadSprite` (Mouse tracking = Wind: the pointer moves before the view, see 07), then, unless the click pauses writes, `writeAndWarm` (the transform write and
 warm pulse) and `publishInputTransform` (stomp guard, decimation, self-heal). After those come the
 edge clip, `weldPointer`, `presentCursor` (Inspect crosshair, legacy sprite session, native hide),
 `appendTrace` and `pinAndGhostUpkeep`. The order is load-bearing: keep new work inside the step it
