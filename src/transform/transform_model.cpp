@@ -388,7 +388,7 @@ void TransformModel::enterSession() {
         // Paint from the pointer as it is now: the last session's shape (an I-beam, say) must not be
         // held over by the arrow settle (#645) into the first frames of this one.
         sprite_->invalidateShape();
-        if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) != 0 &&
+        if (!cursorHidden_ && GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) != 0 &&
             sprite_->refreshShape() == CursorSprite::ShapeStatus::Rendered) {
             sprite_->moveTo(ci.ptScreenPos.x, ci.ptScreenPos.y);
             lastSpriteX_ = ci.ptScreenPos.x; lastSpriteY_ = ci.ptScreenPos.y;
@@ -435,8 +435,9 @@ void TransformModel::leaveSession() {
     const bool keepHidden = holdHidden_ && cursorHidden_;
     // A legacy sprite stays up over the 1x pointer until the real one is back (the restore below runs on
     // a worker; idleTick ends it). Hiding it here left 1 to 3 frames with no pointer at every zoom-out.
-    const bool overlap = !nativeSession_ && cursorHidden_ && !keepHidden && !appHidPointer_ &&
-                         sprite_->showingCursor() && blanker_->blanked();
+    // The same when a quick re-zoom ends before it hid the pointer again: the last restore may still run.
+    const bool overlap = !nativeSession_ && !keepHidden && !appHidPointer_ && sprite_->showingCursor() &&
+                         ((cursorHidden_ && blanker_->blanked()) || restorePending());
     if (cursorHidden_ && !keepHidden) {
         if (!overlap) sprite_->hide();
         ShowSystemCursor(TRUE);
@@ -535,7 +536,11 @@ void TransformModel::idleTick() {
         POINT p{};
         if (GetCursorPos(&p)) sprite_->moveTo(p.x, p.y);
         lastSpriteX_ = INT_MIN;
-        if (handover_.giveBackDone(pointerBack_ && pointerBack_->load(), GetTickCount64())) sprite_->hide();
+        // A restored pointer shows only at the next cursor event, so an owed nudge is not "back" yet.
+        const bool back = pointerBack_ && pointerBack_->load() && !g_nudgeOwed.load();
+        // The app hides its pointer meanwhile: nothing to stand in for.
+        if (sprite_->refreshShape() == CursorSprite::ShapeStatus::Hidden) endPointerHandover();
+        else if (handover_.giveBackDone(back, GetTickCount64())) sprite_->hide();
     }
     // A nudge a click skipped at the zoom-out is still owed at 1x. Called with none owed too: it
     // polls the buttons, which clears the held-since stamp of a press released at 1x.
