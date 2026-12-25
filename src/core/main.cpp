@@ -3034,8 +3034,10 @@ static bool PcHasTouchpad() {
 static void HandleRawMouse(const RAWMOUSE& m, bool hasDevice, uint32_t msgTime) {
     if ((m.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
         AccumulateRaw(g_input, m.lLastX, m.lLastY);
-        if (!hasDevice && (m.lLastX || m.lLastY) && wind::RawInputMadeUp(hasDevice, PcHasTouchpad())) g_rawMadeUp = true;
     }
+    // An absolute made-up move adds no counts but moves the pointer, so it spoils the ratio as well.
+    if (!hasDevice && ((m.usFlags & MOUSE_MOVE_ABSOLUTE) || m.lLastX || m.lLastY) &&
+        wind::RawInputMadeUp(hasDevice, PcHasTouchpad())) g_rawMadeUp = true;
     // Side-button held state. The button DOWN edge stays HOOK-authoritative when the
     // LL hook is active (it owns the swallow/edge logic; writing DOWN here too would
     // double-count and could momentarily disagree with the hook's view) - so DOWN is
