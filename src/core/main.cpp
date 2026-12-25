@@ -1590,8 +1590,11 @@ static PanDelta ResolvePanDelta(TickState& t, bool inspect, double lvl, double d
             wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom))
             rawMag = 0;
         // The same push in a transform session's normal view, where only a hidden pointer means a game.
-        else if (rawMag != 0 && t.model == t.mTransform &&
-                 wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom)) {
+        // The monitor's own edge counts too: with no clip the rect is the whole virtual screen, and a
+        // shorter monitor stops the pointer inside it.
+        else if (rawMag != 0 && dynamic_cast<TransformModel*>(t.model) &&
+                 (wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom) ||
+                  wind::PointerPinnedAtEdge(cur.x, cur.y, t.mon.x, t.mon.y, t.mon.x + t.mon.w, t.mon.y + t.mon.h))) {
             CURSORINFO pci{}; pci.cbSize = sizeof(pci);
             const bool shown = GetCursorInfo(&pci) && (pci.flags & CURSOR_SHOWING) && pci.hCursor != nullptr;
             if (wind::EdgePushIsFree(true, clipConfined, shown)) rawMag = 0;
@@ -2641,7 +2644,7 @@ static void IdleTick(TickState& t) {
         if (!t.cursorHiddenByUs) g_tint.invalidate();
     }
     // Not while the last session's scheme reload is on its way: it would wipe the tint again.
-    const auto* tmBack = dynamic_cast<TransformModel*>(t.mTransform);
+    const auto* tmBack = dynamic_cast<TransformModel*>(t.mTransform ? t.mTransform : t.model);
     if (!t.cursorHiddenByUs && !(tmBack && tmBack->givingPointerBack())) UpdateCursorTint(t);
 }
 

@@ -65,8 +65,9 @@ public:
     // Not while the APP hides its own pointer in a legacy session: Wind's hide is then only kept in
     // place, and "the app hid it" is the mouselook tell those callers look for.
     bool pointerHidden() const { return cursorHidden_ && !appHidPointer_; }
-    // The zoom-out of a legacy session is still waiting for the real pointer (PointerHandover).
-    bool givingPointerBack() const { return handover_.givingBack(); }
+    // The zoom-out is still waiting for the real pointer: the sprite stands in (PointerHandover), or the
+    // scheme reload is on its way.
+    bool givingPointerBack() const { return handover_.givingBack() || restorePending(); }
     // Another engine starts a session: its pointer must not share the screen with a leaving sprite.
     void endPointerHandover();
     // The hide-cursor hotkey also works at 1x: while it is on, the zoom-out (setActive(false)) leaves
@@ -177,6 +178,7 @@ private:
     bool appHidPointer_ = false;                     // legacy session: the app hides its pointer, ours is hidden too
     PointerHandover handover_;                       // legacy session: overlap at zoom-in and zoom-out
     std::shared_ptr<std::atomic<bool>> pointerBack_; // set by the blanker's worker once the scheme is back
+    bool restorePending() const { return pointerBack_ && !pointerBack_->load(); }
     void hideRealPointer();                          // blanker + MagShowSystemCursor, once
     bool holdHidden_ = false;                        // the zoom-out keeps the pointer hidden (1x hide-cursor hotkey)
     bool haveLastClick_ = false;                     // dedup the per-tick cursor weld
