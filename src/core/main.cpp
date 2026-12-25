@@ -228,6 +228,7 @@ struct TickState {
     bool   renderStale = false;         // the render overlay refused a retarget (multi-GPU) and still sits
                                         //   on an old monitor: sessions use the transform engine
     wind::PanGlide glide;               // momentum after a flick (#430, src/cursor/pan_glide.h)
+    bool rawMadeUp = false;             // this tick's raw motion holds input a program made up
     GainLearner gainLearner;            // free ticks teach it the real in->out ratio;
                                         // locked ticks replay it (gain_learner.h)
     bool   inspectGame = false;         // game-inspect (issue #144): foreground stolen from a mouselook
@@ -307,6 +308,8 @@ struct TickState {
           mapper(m.w, m.h) {}
 };
 static TickState* g_tick = nullptr;
+// Set by a raw packet a program made up, taken by the tick that drains it: no lesson from that tick.
+static bool g_rawMadeUp = false;   // main thread only (WndProc and the tick)
 
 // Every cursor hide/show the tick loop performs goes through here, so cursorHiddenByUs is always an
 // exact record of whether WE are the reason the OS cursor is invisible. game-inspect needs that: a
@@ -1237,6 +1240,7 @@ static TickInput ResolveInputAndZoom(TickState& t, double dt) {
 struct TickModes { int rawDx, rawDy; bool zoomed, inspect, active, panArmed; };
 static TickModes ResolveTickModes(TickState& t, double lvl, const LARGE_INTEGER& now) {
     int rawDx, rawDy; g_input.drainRaw(rawDx, rawDy);
+    t.rawMadeUp = g_rawMadeUp; g_rawMadeUp = false;
     // Raw motion from before this activation (up to a 100 ms idle sleep of it, #71) never pans the
     // first zoomed frame: at 1x it is unused, so an idle->active tick starts from zero.
     if (!t.prevActive) { rawDx = 0; rawDy = 0; }
@@ -1677,7 +1681,7 @@ static PanDelta ResolvePanDelta(TickState& t, bool inspect, double lvl, double d
             // under-reports output and would teach a too-low gain.
         // Also skip a pointer pinned against the clip bound: it cannot move, so the output
         // under-reports exactly like a confined clip (modest downward bias otherwise).
-        if (!clipConfined && (std::abs(rawDx) + std::abs(rawDy)) >= wind::GainLearner::kMinCounts &&
+        if (!clipConfined && !t.rawMadeUp && (std::abs(rawDx) + std::abs(rawDy)) >= wind::GainLearner::kMinCounts &&
             !wind::PointerPinnedAtEdge(cur.x, cur.y, clip.left, clip.top, clip.right, clip.bottom)) {
                 const double dtMs_ = dt * 1000.0;
                 const double inC  = std::sqrt((double)rawDx * rawDx + (double)rawDy * rawDy);
@@ -2978,9 +2982,28 @@ static void HandleRawKeyboard(const RAWKEYBOARD& kb, uint32_t msgTime) {
         g_input.noteTypingKeyDown(GetTickCount64());
 }
 
-static void HandleRawMouse(const RAWMOUSE& m, uint32_t msgTime) {
+static bool PcHasTouchpad() {
+    static const bool has = [] {
+        UINT n = 0;
+        if (GetRawInputDeviceList(nullptr, &n, sizeof(RAWINPUTDEVICELIST)) != 0 || n == 0) return false;
+        std::vector<RAWINPUTDEVICELIST> l(n);
+        const UINT got = GetRawInputDeviceList(l.data(), &n, sizeof(RAWINPUTDEVICELIST));
+        if (got == (UINT)-1) return false;
+        for (UINT i = 0; i < got; ++i) {
+            RID_DEVICE_INFO info{}; info.cbSize = sizeof(info); UINT cb = sizeof(info);
+            if (l[i].dwType == RIM_TYPEHID &&
+                GetRawInputDeviceInfoW(l[i].hDevice, RIDI_DEVICEINFO, &info, &cb) != (UINT)-1 &&
+                info.hid.usUsagePage == 0x0D && info.hid.usUsage == 0x05) return true;   // digitizer: touch pad
+        }
+        return false;
+    }();
+    return has;
+}
+
+static void HandleRawMouse(const RAWMOUSE& m, bool hasDevice, uint32_t msgTime) {
     if ((m.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
         AccumulateRaw(g_input, m.lLastX, m.lLastY);
+        if (!hasDevice && (m.lLastX || m.lLastY) && wind::RawInputMadeUp(hasDevice, PcHasTouchpad())) g_rawMadeUp = true;
     }
     // Side-button held state. The button DOWN edge stays HOOK-authoritative when the
     // LL hook is active (it owns the swallow/edge logic; writing DOWN here too would
@@ -3121,7 +3144,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto* ri = reinterpret_cast<RAWINPUT*>(buf);
             const uint32_t msgTime = static_cast<uint32_t>(GetMessageTime());
             if (ri->header.dwType == RIM_TYPEKEYBOARD) HandleRawKeyboard(ri->data.keyboard, msgTime);
-            else if (ri->header.dwType == RIM_TYPEMOUSE) HandleRawMouse(ri->data.mouse, msgTime);
+            else if (ri->header.dwType == RIM_TYPEMOUSE) HandleRawMouse(ri->data.mouse, ri->header.hDevice != nullptr, msgTime);
         }
         return 0;
     }
@@ -3345,7 +3368,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     {   // Restore the learned gain curve so the first locked session after a restart pans at the
         // learned desktop speed instead of raw passthrough ("default to the last read value").
         // Corrupt or missing = fresh learner, which re-warms from live use in seconds.
-        const std::wstring gp = wind::ResolveLogDir() + L"/learned_gain.txt";  // Win32 accepts '/'
+        const std::wstring gp = wind::ResolveLogDir() + wind::kGainFile;  // Win32 accepts '/'
         const std::string txt = wind::ReadTextFile(gp);
         if (!txt.empty()) ts.gainLearner.deserialize(txt.c_str());
     }
@@ -3759,7 +3782,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         // means the next run re-warms from live use.
         char buf[1024];
         ts.gainLearner.serialize(buf, (int)sizeof(buf));
-        wind::WriteTextFileAtomic(wind::ResolveLogDir() + L"/learned_gain.txt", buf);  // Win32 accepts '/'
+        wind::WriteTextFileAtomic(wind::ResolveLogDir() + wind::kGainFile, buf);
     }
     wind::TrayHost::Stop();
     ReleaseInstance(mtx);

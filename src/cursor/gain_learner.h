@@ -25,6 +25,9 @@
 //     seconds instead of being diluted by history.
 //   - samples gated by the CALLER (no clip, cursor away from screen edges, no injection running):
 //     a clamped cursor under-reports out-pixels and would teach a too-low gain.
+//   - no lesson from a tick with input a program made up (kGainFile below): its speed is not the hand's.
+//   - Windows' own curve is flat or rises with speed, so the replayed one may never fall (curve()).
+//     A spoiled bin otherwise made slow motion faster than quick motion (audit 2026-12-24).
 //   - minimum input per sample: a 1-2 mickey tick quantizes to garbage ratios.
 //   - until a bin has data, fall back to the nearest LEARNED bin; until anything is learned,
 //     gain 1.0 (raw passthrough - the pre-learning behavior).
@@ -33,6 +36,14 @@
 #include <cstdlib>
 
 namespace wind {
+
+// A new name for a one-time fresh start: learned_gain.txt (before 0.35.5) may hold lessons from input
+// that programs made up. The old file is left alone.
+inline constexpr wchar_t kGainFile[] = L"/learned_gain2.txt";   // Win32 accepts '/'
+
+// Is this raw mouse packet made up by a program (no device behind it)? A precision touchpad sends its
+// real input without a device handle too, so on a PC that has one the two cannot be told apart.
+inline bool RawInputMadeUp(bool hasDevice, bool pcHasTouchpad) { return !hasDevice && !pcHasTouchpad; }
 
 class GainLearner {
 public:
@@ -49,6 +60,7 @@ public:
         const double g = outPx / counts;
         if (g <= 0.01 || g > 40.0) return;       // impossible ratio: clamped cursor or glitch
         const int b = bin(counts / dtMs);
+        stale_ = true;
         if (n_[b] == 0) { gain_[b] = g; n_[b] = 1; }
         else            { gain_[b] += (g - gain_[b]) * kAlpha; if (n_[b] < 1000000) ++n_[b]; }
     }
@@ -61,6 +73,7 @@ public:
     double gainFor(double counts, double dtMs) const {
         if (dtMs <= 0.0) return fallback();
         const double pos = binPos(counts / dtMs);
+        const double* gain = curve();
         // Interpolate between the nearest LEARNED bins on each side (bin centres as sample
         // points). Interpolating between raw neighbours and nearest-filling the gaps was tried
         // first and left a cliff at the midpoint of every unlearned gap - the same discontinuity
@@ -73,25 +86,26 @@ public:
             if (c >= pos && hi < 0) hi = i;
         }
         if (lo < 0 && hi < 0) return 1.0;             // nothing learned yet: raw passthrough
-        if (lo < 0) return gain_[hi];                 // below the lowest learned centre
-        if (hi < 0) return gain_[lo];                 // above the highest learned centre
-        if (lo == hi) return gain_[lo];
+        if (lo < 0) return gain[hi];                 // below the lowest learned centre
+        if (hi < 0) return gain[lo];                 // above the highest learned centre
+        if (lo == hi) return gain[lo];
         const double t = (pos - (lo + 0.5)) / (double)(hi - lo);
-        return gain_[lo] + (gain_[hi] - gain_[lo]) * (t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t));
+        return gain[lo] + (gain[hi] - gain[lo]) * (t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t));
     }
 
-    void reset() { for (int i = 0; i < kBins; ++i) { gain_[i] = 1.0; n_[i] = 0; } }
+    void reset() { for (int i = 0; i < kBins; ++i) { gain_[i] = 1.0; n_[i] = 0; } stale_ = true; }
 
     // Text round-trip, so a restart starts from the last learned curve instead of raw passthrough
     // ("default to the last read value"). Format: one "gain count" pair per line, kBins lines.
     // Pure string I/O here; the caller owns the file.
     void serialize(char* out, int cap) const {
         int off = 0;
+        const double* gain = curve();
         for (int i = 0; i < kBins && off < cap - 32; ++i) {
             int w = 0;
             // %g keeps it short; counts capped on write so an ancient file cannot pin the EMA
             const int nc = n_[i] > 1000 ? 1000 : n_[i];
-            w = snprintf(out + off, (size_t)(cap - off), "%.6g %d\n", gain_[i], nc);
+            w = snprintf(out + off, (size_t)(cap - off), "%.6g %d\n", gain[i], nc);
             if (w <= 0) break;
             off += w;
         }
@@ -112,6 +126,9 @@ public:
             if (!(g[i] > 0.01 && g[i] <= 40.0) || c[i] < 0) return false;   // corrupt: reject whole file
         }
         for (int i = 0; i < kBins; ++i) { gain_[i] = g[i]; n_[i] = c[i]; }
+        stale_ = true;
+        const double* gain = curve();
+        for (int i = 0; i < kBins; ++i) gain_[i] = gain[i];
         return true;
     }
 
@@ -136,6 +153,30 @@ private:
         return c > 0 ? s / c : 1.0;
     }
 
+    // The learned bins as a curve that never falls: neighbours in the wrong order share their weighted
+    // mean (pool adjacent violators). Unlearned bins keep their value and are skipped. The lessons in
+    // gain_ stay as measured, so a changed pointer setting still re-converges bin by bin.
+    const double* curve() const {
+        if (!stale_) return curve_;
+        double v[kBins], w[kBins]; int len[kBins], at[kBins], learned = 0, m = 0;
+        for (int i = 0; i < kBins; ++i) {
+            curve_[i] = gain_[i];
+            if (n_[i] == 0) continue;
+            at[learned++] = i;
+            v[m] = gain_[i]; w[m] = n_[i] > 1000 ? 1000 : n_[i]; len[m] = 1; ++m;
+            while (m > 1 && v[m - 2] > v[m - 1]) {
+                v[m - 2] = (v[m - 2] * w[m - 2] + v[m - 1] * w[m - 1]) / (w[m - 2] + w[m - 1]);
+                w[m - 2] += w[m - 1]; len[m - 2] += len[m - 1]; --m;
+            }
+        }
+        for (int b = 0, k = 0; b < m; ++b)
+            for (int j = 0; j < len[b]; ++j) curve_[at[k++]] = v[b];
+        stale_ = false;
+        return curve_;
+    }
+
+    mutable bool   stale_ = true;
+    mutable double curve_[kBins] = {};
     double gain_[kBins] = { 1,1,1,1,1,1,1,1,1,1,1,1 };
     int    n_[kBins]    = {};
 };
