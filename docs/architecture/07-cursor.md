@@ -193,8 +193,14 @@ from the blanker's copies of the standard cursors, re-taken at the next idle tic
 scheme or size change), placed at the lens point in desktop coordinates so DWM magnifies it with
 the content. Its canvas grows with the pointer up to 256 px, and a larger shape scales with its
 hotspot (`FitSpriteShape`, #494). The sprite shows at every level above 1x, since the cursor set is
-blanked from the first tick of the session. At zoom-in the sprite is stood up on the pointer
-before the blank (two `DwmFlush` passes) so the hand-off does not blink. The lock rule is the old
+blanked near the start of the session. The two pointers overlap at both ends (`PointerHandover`,
+`src/cursor/pointer_handover.h`): at zoom-in the sprite is stood up on the pointer and the real one is hidden two
+ticks later (at once above 1.25x, where they would no longer cover each other); at zoom-out the sprite
+follows the 1x pointer from `idleTick` until the blanker's worker reports the scheme back, plus two
+ticks, at most 500 ms. Swapping in one tick left 1 to 3 frames with no pointer in 31 of 44 zooms
+(measured 2026-12-24). An app that hides its own pointer (`ShapeStatus::Hidden`, also `SetCursor(NULL)`)
+hides only the sprite: Wind's hide stays, and `pointerHidden()` answers false so the mouselook tells
+still see the app's hide. Only an unreadable shape (`Unsupported`) gives the real pointer back. The lock rule is the old
 one: a locked session stays locked with the pointer shown (`LockApplies` gets `nativeSession()`).
 Read at zoom-in, so a change applies to the next session. Over shell input panels the sprite
 changes band (below, #645). Going back to the arrow waits 120 ms (`ArrowSettle`): some windows flash
@@ -424,7 +430,9 @@ builds the focus key after a focus change (`buildFocusKey`), swaps a suspect UIA
 - **Mouse edge mode** (`mouseAlign=1`, free-pointer sessions only): the pointer is unwelded and
   `EdgePanCenter` (`src/track/edge_pan.h`) moves the view only when the cursor's visible body leaves the
   margin band (`mouseMarginPct`). Edge-pinned motion is hidden from the lock detector
-  (`PointerPinnedAtEdge`), or corners fling the pointer. `trackAlign` does the same for the caret.
+  (`PointerPinnedAtEdge`), or corners fling the pointer. In every transform session a push on a wide
+  limit (screen edge, work-area clip) is ignored too while the app shows its pointer (`EdgePushIsFree`):
+  it locked a desktop session and put the sprite 49 px from the pointer. A hidden pointer still locks. `trackAlign` does the same for the caret.
 
 Field notes: [../TRACKING-FINDINGS.md](../TRACKING-FINDINGS.md).
 

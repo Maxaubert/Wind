@@ -7,6 +7,8 @@
 #include "comp_pin.h"
 #include "cursor_blanker.h"
 #include "cursor_sprite.h"
+#include "pointer_handover.h"
+#include <atomic>
 #include <climits>
 #include <memory>
 #include <vector>
@@ -60,7 +62,14 @@ public:
     // Whether WE currently hide the real pointer (Inspect, the hide-cursor hotkey, or the legacy
     // sprite standing in for it, which present() applies on its own). The tick loop mirrors it into
     // cursorHiddenByUs, the game-inspect tell, instead of tracking the calls itself.
-    bool pointerHidden() const { return cursorHidden_; }
+    // Not while the APP hides its own pointer in a legacy session: Wind's hide is then only kept in
+    // place, and "the app hid it" is the mouselook tell those callers look for.
+    bool pointerHidden() const { return cursorHidden_ && !appHidPointer_; }
+    // The zoom-out is still waiting for the real pointer: the sprite stands in (PointerHandover), or the
+    // scheme reload is on its way.
+    bool givingPointerBack() const { return handover_.givingBack() || restorePending(); }
+    // Another engine starts a session: its pointer must not share the screen with a leaving sprite.
+    void endPointerHandover();
     // The hide-cursor hotkey also works at 1x: while it is on, the zoom-out (setActive(false)) leaves
     // the pointer hidden instead of giving it back, so the 1x hide needs no restore-and-hide flicker.
     void setHoldHiddenAtExit(bool on) { holdHidden_ = on; }
@@ -166,6 +175,11 @@ private:
     double ladderReq_ = 0.0, ladderOut_ = 0.0;       // smooth-zoom ladder: settled request -> held level
     void setDwmCentre(bool on);
     bool cursorHidden_ = false;                      // we called MagShowSystemCursor(FALSE)
+    bool appHidPointer_ = false;                     // legacy session: the app hides its pointer, ours is hidden too
+    PointerHandover handover_;                       // legacy session: overlap at zoom-in and zoom-out
+    std::shared_ptr<std::atomic<bool>> pointerBack_; // set by the blanker's worker once the scheme is back
+    bool restorePending() const { return pointerBack_ && !pointerBack_->load(); }
+    void hideRealPointer();                          // blanker + MagShowSystemCursor, once
     bool holdHidden_ = false;                        // the zoom-out keeps the pointer hidden (1x hide-cursor hotkey)
     bool haveLastClick_ = false;                     // dedup the per-tick cursor weld
     int  lastClickX_ = 0, lastClickY_ = 0;

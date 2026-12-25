@@ -186,16 +186,16 @@ void CursorSprite::setLayer(SpriteLayer l) {
 // I-beam caret among them) are rendered with a two-pass mask/inversion
 // technique instead: opaque pixels keep their color, genuinely transparent
 // pixels stay transparent, and inverting pixels are inked white and given a
-// black outline (see renderMaskShape). The real system cursor is shown only
-// while ShapeStatus::Hidden is returned, i.e. the cursor is suppressed/hidden
-// or its shape could not be captured this tick.
+// black outline (see renderMaskShape). Hidden = the app hides its pointer
+// (or touch suppresses it); Unsupported = the shape could not be read.
 CursorSprite::ShapeStatus CursorSprite::refreshShape() {
     wind::SpanScope span(wind::kSpanSprite);
     CURSORINFO info{};
     info.cbSize = sizeof(CURSORINFO);
-    if (!GetCursorInfo(&info)) return ShapeStatus::Hidden;
+    if (!GetCursorInfo(&info)) return ShapeStatus::Unsupported;
     if ((info.flags & CURSOR_SHOWING) == 0) return ShapeStatus::Hidden;
     if ((info.flags & CURSOR_SUPPRESSED) != 0) return ShapeStatus::Hidden;
+    if (!info.hCursor) return ShapeStatus::Hidden;   // SetCursor(NULL): hidden, with the flag still set
 
     static const HCURSOR s_arrow = LoadCursorW(nullptr, IDC_ARROW);   // shared handle, never freed
     const bool shownOther = lastCursor_ != nullptr && lastCursor_ != s_arrow &&
@@ -216,12 +216,12 @@ CursorSprite::ShapeStatus CursorSprite::refreshShape() {
     }
 
     HICON hIconCopy = CopyIcon((HICON)shapeSource);
-    if (hIconCopy == nullptr) return ShapeStatus::Hidden; // transient failure; don't imitate
+    if (hIconCopy == nullptr) return ShapeStatus::Unsupported; // transient failure; don't imitate
 
     ICONINFO iconInfo{};
     if (!GetIconInfo(hIconCopy, &iconInfo)) {
         DestroyIcon(hIconCopy);
-        return ShapeStatus::Hidden;
+        return ShapeStatus::Unsupported;
     }
     // These mask/color bitmaps are owned by us once GetIconInfo returns; read the native size
     // (needed to scale DrawIconEx) and the hotspot, then free them immediately - otherwise they
@@ -252,7 +252,7 @@ CursorSprite::ShapeStatus CursorSprite::refreshShape() {
     if (dib == nullptr || bits == nullptr) {
         surf.release();
         DestroyIcon(hIconCopy);
-        return ShapeStatus::Hidden;
+        return ShapeStatus::Unsupported;
     }
     surf.select(dib);
 
