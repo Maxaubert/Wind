@@ -713,6 +713,7 @@ struct FocusRun {
         // Slow-resolve log (#365 diagnosis): a cross-process call that blocks stalls ALL tracking.
         const ULONGLONG rs0 = GetTickCount64();
         IUIAutomationElement* el = nullptr;
+        bool reused = false;                        // el is the held element, not a fresh lookup
         RECT b{};                                   // the focused element's bounds (empty = unknown)
         // An app with a classic Win32 caret needs no UIA at all while focus-following is off: that
         // caret wins in findCaret anyway. Skipping the lookup matters: GetFocusedElement blocked
@@ -726,8 +727,9 @@ struct FocusRun {
         else if (focusLookup && !(java && !wantFocus_.load())) {   // a Java caret comes from the bridge: no cross-process lookup unless focus-following needs it
             bool timedOut = false;
             const ULONGLONG hn = GetTickCount64();
-            if (heldEl && wind::HeldFocusUsable(fromPoll, heldGen == focusGen, heldFg == fg, hn - heldAt)) {
-                el = heldEl; el->AddRef();
+            // Never for the 150 ms after a focus change: some apps announce it before they have moved.
+            if (heldEl && hn >= freshUntil && wind::HeldFocusUsable(fromPoll, heldGen == focusGen, heldFg == fg, hn - heldAt)) {
+                el = heldEl; el->AddRef(); reused = true;
             } else {
                 dropHeld();
                 el = focusLookup->get(150, timedOut, focusGen);
@@ -740,7 +742,11 @@ struct FocusRun {
         const ULONGLONG rs1 = GetTickCount64();
         const bool focusUnanswered = focusChanged && wantFocus_.load() && !win32Only && !java &&
                                      focusLookup && !el;
-        if (el && FAILED(el->get_CurrentBoundingRectangle(&b))) { b = RECT{}; dropHeld(); }   // gone: look again
+        if (el && FAILED(el->get_CurrentBoundingRectangle(&b))) {
+            b = RECT{}; dropHeld();   // gone: look again
+            // Hung, perhaps: each further call on it could wait out the UIA timeout on this thread.
+            if (reused) { el->Release(); el = nullptr; }
+        }
         bool focusPublished = false;   // this focus change reached publish() (a same-rect repeat counts)
         // 1. A focus change: follow the focused control (if wanted). Its caret becomes the baseline.
         //    A container-sized focus (the page after leaving a text box, a pane, the window) is not
@@ -931,6 +937,7 @@ void FocusRun::messageLoop(MSG& m) {
             if (m.wParam == EVENT_OBJECT_FOCUS || m.wParam == EVENT_SYSTEM_FOREGROUND || m.wParam == EVENT_SYSTEM_MENUPOPUPSTART) {
                 pendingFocus = true;
                 ++focusGen;          // at ARRIVAL: see the baseline note above resolve
+                freshUntil = GetTickCount64() + 150;
             } else if (m.wParam == 0) {
                 pendingCaret = true;
                 ++focusGen;          // (re)activation: the caret found now is a baseline too
