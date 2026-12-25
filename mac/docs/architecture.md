@@ -785,6 +785,10 @@ A `TickCtx` struct carries the tick's locals from phase to phase; Wind's own sta
   the writes, the carry model for the next tick, and the idle sleep.
 After `readRawAndHoldBack` a `defer` in the driver makes this tick's raw counts the previous ones
 (`prevRawMotion`, `prevRawStep`) on every exit. Keep it in the driver, never in a phase.
+On Backdrop and Render with the overlay already up, the driver opens one `CATransaction` for the whole tick
+(declared before that `defer`, so it commits last): the view (`layout`) and the drawn cursor (`updateCursor`)
+nest in it and reach WindowServer in one commit instead of two (2026-12-24). Not on Transform, whose cursor
+and crosshair flush before the zoom write, and not on the tick that orders the overlay in.
 
 ## One read per tick (2026-10-30, after the explorer)
 

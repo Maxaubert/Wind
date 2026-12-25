@@ -853,6 +853,14 @@ final class Magnifier {
         var tc = TickCtx()
         tc.dt = dt
         tc.lv = zoom.level
+        // Backdrop and Render, overlay already up: the whole tick is one Core Animation transaction, so the
+        // view (layout) and the drawn cursor (updateCursor) go to WindowServer in one commit. Each opened its
+        // own top-level one, two commits per moving tick (2026-12-24 profile: prepare_commit and send_message
+        // under both). Declared before the defer below, so it commits last. Not on Transform (Wind's cursor
+        // and the crosshair flush before the zoom write) and not on the tick that orders the overlay in.
+        let oneCommit = DrawZoom.enabled && DrawZoom.shared.visible
+        if oneCommit { CATransaction.begin(); CATransaction.setDisableActions(true) }
+        defer { if oneCommit { Stall.time("commit") { CATransaction.commit() } } }
         tc.levelWritten = writeLevelFirst(tc.lv)
         readPointer(&tc)
         if endSessionAt1x(l, &tc) { return }

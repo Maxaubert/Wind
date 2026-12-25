@@ -119,6 +119,24 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var cursorHotSpot = CGPoint.zero
     private var cursorSize = CGSize.zero
     private var observing = false
+    /// The main screen as the tick needs it, cached: NSScreen.screens built and bridged an array 3-5 times per tick
+    /// (2026-12-24 profile). Dropped on every screen-parameters change (before screensChanged reads it).
+    private struct Primary { var frame: CGRect; var scale: CGFloat; var count: Int }
+    private var primaryCache: Primary?
+    private var primaryObserved = false
+    private var primary: Primary? {
+        if let p = primaryCache { return p }
+        if !primaryObserved {
+            primaryObserved = true
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.primaryCache = nil
+            }
+        }
+        let all = NSScreen.screens
+        guard let s = all.first else { return nil }
+        primaryCache = Primary(frame: s.frame, scale: s.backingScaleFactor, count: all.count)
+        return primaryCache
+    }
     /// Frames shown since the overlay appeared (tests and logs).
     private(set) var frames = 0
     /// Wind wants the pointer hidden (caret tracking, Inspect, the hide-cursor bind).
@@ -177,7 +195,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// The view: centre in desktop points (top-left origin, fractional), scale > 1 shows it.
     func set(center c: CGPoint, scale s: Double) {
         if s <= 1.0001 { hide(); return }
-        if NSScreen.screens.count > 1 { fail("more than one display (not supported yet)"); return }
+        if (primary?.count ?? 0) > 1 { fail("more than one display (not supported yet)"); return }
         center = c; scale = s
         if window == nil { makeWindow() }
         if !visible {
@@ -271,16 +289,19 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         let L = max(scale, 1.0002)
         let px = (center.x * L - W / 2) / (L - 1), py = (center.y * L - H / 2) / (L - 1)
         let side = 2 * max(abs(px), abs(W - px), abs(py), abs(H - py)) + 8
-        b.setValue((1 / L - 1) / 2, forKey: "zoom")
-        b.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        let z = (1 / L - 1) / 2
+        if z != backdropZoom { backdropZoom = z; b.setValue(z, forKey: "zoom") }   // KVC: only when it changes
+        let bb = CGRect(x: 0, y: 0, width: side, height: side)
+        if b.bounds != bb { b.bounds = bb }
         let at = CGPoint(x: px, y: H - py)
         if abs(at.x - b.position.x) > 0.01 || abs(at.y - b.position.y) > 0.01 { backdropMovedAt = CACurrentMediaTime() }
         b.position = at
         // Always nearest: every other filter WindowServer takes here (cubic, linear, trilinear; lanczos and box
         // read as linear) greys a 1 px checker to 72-89% at 3x and 4.37x, nearest to 2% (backdrop_sharp.py,
         // owner 2026-11-08: "smoothness which makes things blurry", after xBR on Render had picked cubic here).
-        b.magnificationFilter = .nearest
+        if b.magnificationFilter != .nearest { b.magnificationFilter = .nearest }
     }
+    private var backdropZoom = Double.nan
 
     /// What is below reaches the screen only as far as the overlay's commit dirties the backdrop. With it idle
     /// a window changing below showed at its 1x place (re/2026-11-01-noslow-transform.md), and a commit that
@@ -732,7 +753,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// Called every tick with the pointer (desktop points): place the drawn cursor.
     func updateCursor(_ p: CGPoint) {
         DrawZoom.beat = CACurrentMediaTime()
-        guard visible, !NSScreen.screens.isEmpty else { return }
+        guard visible, primary != nil else { return }
         let now = CACurrentMediaTime()
         var shapeDue = false
         // macOS can show the real cursor again (entering the Dock, an app switch): checked every frame
@@ -776,7 +797,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// The drawn cursor, Wind's screenshot selection and Inspect's crosshair, mapped with `d`'s view
     /// (inside the caller's transaction).
     private func drawOverlay(_ d: Drawn) {
-        guard let screen = NSScreen.screens.first else { return }
+        guard let screen = primary else { return }
         let W = screen.frame.width, H = screen.frame.height
         let c = d.center, s = d.scale, p = d.pointer
         // Screen position of the pointer (top-left origin), then the layer frame (bottom-left).
@@ -814,13 +835,16 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var crossScale = 1.0
 
     private func layout() {
-        guard let screen = NSScreen.screens.first else { return }
+        guard let screen = primary else { return }
         let W = screen.frame.width, H = screen.frame.height
         drainNewest()
-        if visible { publishCapView(Upscaler.view(center: center, scale: scale, size: screen.frame.size), size: screen.frame.size, px: Double(latest?.width ?? Int(W * screen.backingScaleFactor)) / W) }
+        if visible { publishCapView(Upscaler.view(center: center, scale: scale, size: screen.frame.size), size: screen.frame.size, px: Double(latest?.width ?? Int(W * screen.scale)) / W) }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        cursorLayer.magnificationFilter = activeScaling == .nearest ? .nearest : .linear   // xBR without its pass is Nearest
-        metal.frame = CGRect(x: 0, y: 0, width: W, height: H)
+        // Each written only when it changes: a layer property set to its own value still goes into the commit.
+        let cf: CALayerContentsFilter = activeScaling == .nearest ? .nearest : .linear   // xBR without its pass is Nearest
+        if cursorLayer.magnificationFilter != cf { cursorLayer.magnificationFilter = cf }
+        let mf = CGRect(x: 0, y: 0, width: W, height: H)
+        if metal.frame != mf { metal.frame = mf }
         if DrawZoom.backdrop {
             placeBackdrop(W, H)
             crossRoot.isHidden = crosshair == nil
@@ -829,8 +853,9 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             // Wind's own pass draws a screen-sized picture into the Metal layer (shown by show()). The view
             // moves with the next pass, the crosshair with it (drawOverlay at the tick).
         } else {
-            metal.isHidden = true; image.isHidden = false
-            image.magnificationFilter = .nearest          // Nearest, or xBR without its pass
+            if !metal.isHidden { metal.isHidden = true }
+            if image.isHidden { image.isHidden = false }
+            if image.magnificationFilter != .nearest { image.magnificationFilter = .nearest }   // Nearest, or xBR without its pass
             // The view moved over frames that were skipped as unchanged where it was: show the newest.
             if captureStale && haveFrame { showCapture() }
             // The desktop point at `center` sits at the screen centre.
@@ -911,6 +936,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// Resolution, scaling or the main display changed: resize the overlay and recapture.
     private func screensChanged() {
+        primaryCache = nil                           // whichever observer runs first
         guard let w = window, let screen = NSScreen.screens.first else { return }
         if NSScreen.screens.count > 1 && visible { fail("a second display was attached (not supported yet)"); return }
         // The Dock growing or shrinking as an app opens or quits posts this too, with nothing changed for
@@ -1208,7 +1234,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// still, a filter change. Waits for the GPU (1-2 ms); a tick never does (gpuTick).
     @discardableResult private func presentNow() -> Bool {
         drainNewest()
-        guard let u = upscaler, let src = latest, let screen = NSScreen.screens.first else { return false }
+        guard let u = upscaler, let src = latest, let screen = primary else { return false }
         if let f = inFlight { f.buffer.waitUntilCompleted(); inFlight = nil }   // superseded by this one
         let uv = Upscaler.view(center: center, scale: scale, size: screen.frame.size)
         guard let dr = drawable(for: src) else { return false }
@@ -1295,7 +1321,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private func gpuTick(_ now: Drawn) -> Drawn {
         defer { prevTick = now }
         drainNewest()
-        guard let u = upscaler, let src = latest, let screen = NSScreen.screens.first else { return now }
+        guard let u = upscaler, let src = latest, let screen = primary else { return now }
         if let f = inFlight {
             inFlight = nil
             if f.buffer.status != .completed && f.buffer.status != .error {
