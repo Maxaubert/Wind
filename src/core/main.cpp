@@ -44,6 +44,7 @@
 #include "zoom_controller.h"
 #include "view_target.h"
 #include "keyboard_pan.h"
+#include "settle_policy.h"
 #include "idle_policy.h"     // tracking (issue #276): who owns the view
 #include "view_glide.h"      // tracking: glide + target geometry
 #include "detached_view.h"   // tracking: a frame whose view is not centred on the pointer
@@ -228,7 +229,7 @@ struct TickState {
     bool   renderStale = false;         // the render overlay refused a retarget (multi-GPU) and still sits
                                         //   on an old monitor: sessions use the transform engine
     wind::PanGlide glide;               // momentum after a flick (#430, src/cursor/pan_glide.h)
-    bool rawMadeUp = false;             // this tick's raw motion holds input a program made up
+    bool rawMadeUp = false;             // this tick teaches nothing: made-up input, or no true dt
     GainLearner gainLearner;            // free ticks teach it the real in->out ratio;
                                         // locked ticks replay it (gain_learner.h)
     bool   inspectGame = false;         // game-inspect (issue #144): foreground stolen from a mouselook
@@ -296,6 +297,16 @@ struct TickState {
     bool   viewFixed          = false;
     bool   fixedEff           = false;
     bool   prevFixedEff       = false;
+    // Settled zoom (src/core/settle_policy.h).
+    wind::SettleGate settle;
+    bool     settleOk = false;     // the last full tick left a view only the pointer, level or tracker can move
+    POINT    settlePos{};          // what SettleActivity saw at the last pass
+    HCURSOR  settleCursor = nullptr;
+    DWORD    settleFlags = 0;
+    double   settleLvl = 0.0;
+    unsigned settleSeq = 0;
+    HWND     settleFg = nullptr;
+    bool     settlePanel = false;
     double outlineIdleSec = 0.0;   // seconds the cursor has been still (drives the outline idle fade)
     double outlineZoneSec = 0.0;   // seconds continuously in the low-zoom band (drives the show dwell)
     HWND   hwnd               = nullptr;       // owning message window (for RegisterHotKey)
@@ -641,6 +652,29 @@ static unsigned IdleNow(TickState& t) {
     for (int vk : kvs) if (vk && (GetAsyncKeyState(vk) & 0x8000)) { ii.anyHold = true; break; }
     ii.wakeHandle = g_input.wakeEvent() != nullptr;
     return wind::IdleWaitMs(ii);
+}
+
+// Zoomed and settled (src/core/settle_policy.h): did anything happen since the last pass that a full tick
+// must see? Cheap: one cursor read, a few atomics, one lock nobody holds for long.
+static bool SettleActivity(TickState& t, bool hadMessage) {
+    CURSORINFO ci{}; ci.cbSize = sizeof(ci);
+    if (!GetCursorInfo(&ci)) return true;
+    auto& st = g_input.state();
+    const unsigned seq = g_track.snapshot().seq;
+    const HWND fg = GetForegroundWindow();
+    const bool panel = g_track.shellPanelOpen();
+    auto* tm = dynamic_cast<TransformModel*>(t.model);
+    HANDLE wake = static_cast<HANDLE>(g_input.wakeEvent());
+    const bool changed = ci.ptScreenPos.x != t.settlePos.x || ci.ptScreenPos.y != t.settlePos.y ||
+                         ci.hCursor != t.settleCursor || ci.flags != t.settleFlags ||
+                         t.prevLvl != t.settleLvl || seq != t.settleSeq ||
+                         fg != t.settleFg || panel != t.settlePanel || (tm && tm->spriteCovered());
+    t.settleFg = fg; t.settlePanel = panel;
+    t.settlePos = ci.ptScreenPos; t.settleCursor = ci.hCursor; t.settleFlags = ci.flags;
+    t.settleLvl = t.prevLvl; t.settleSeq = seq;
+    return changed || hadMessage || (wake && WaitForSingleObject(wake, 0) == WAIT_OBJECT_0) ||
+           st.inHeld.load() || st.outHeld.load() || g_input.anyBoundKeyPressed() ||
+           st.wheelSteps.load(std::memory_order_relaxed) != 0 || t.quickZoomHotkey.load();
 }
 
 static double QpcMs(const TickState& t, long long a, long long b) {
@@ -1238,9 +1272,10 @@ static TickInput ResolveInputAndZoom(TickState& t, double dt) {
 // Tick phase: this tick's modes. Raw motion, zoomed / Inspect / active, the stale-lock reset, the
 // zoom timeline arm on the enter tick, and the keyboard-pan arm published to the hook.
 struct TickModes { int rawDx, rawDy; bool zoomed, inspect, active, panArmed; };
-static TickModes ResolveTickModes(TickState& t, double lvl, const LARGE_INTEGER& now) {
+static TickModes ResolveTickModes(TickState& t, double lvl, const LARGE_INTEGER& now, bool woke) {
     int rawDx, rawDy; g_input.drainRaw(rawDx, rawDy);
-    t.rawMadeUp = g_rawMadeUp; g_rawMadeUp = false;
+    t.rawMadeUp = g_rawMadeUp || woke;   // after a skipped wait dt is clamped: no true rate to learn
+    g_rawMadeUp = false;
     // Raw motion from before this activation (up to a 100 ms idle sleep of it, #71) never pans the
     // first zoomed frame: at 1x it is unused, so an idle->active tick starts from zero.
     if (!t.prevActive) { rawDx = 0; rawDy = 0; }
@@ -2701,7 +2736,11 @@ static void RunActiveTick(TickState& t, double lvl, double dt, bool zoomed, bool
     InstantHybridSwitch(t, enterActive, inspect, fgTick, fsCover, fgBorderless, liftIfTransform);
     PresentExtras ex = BuildPresentExtras(t, lvl, dt, zoomed, inspect, fsGame, wallNeeded, freeCursor,
                                           gameCursor, dragFollow, curDx, curDy, rawDx, rawDy, r);
+    t.settleOk = zoomed && !inspect && freeCursor && !gameCursor && t.model == t.mTransform && !t.fixedEff &&
+                 !t.viewDetached && !t.glide.active && !t.keyPan.active() && !t.postInspectHold &&
+                 !t.zoom.hasTarget() && !ex.warmAllowed;
     const bool doPresent = PaceAndPresent(t, ex, r, lvl, dt, zoomed, fsGame, enterActive);
+    if (auto* tmLvl = dynamic_cast<TransformModel*>(t.model)) t.settleOk = t.settleOk && !tmLvl->levelMoving();
     RevealAndHandover(t, enterActive, fsGame);
     AssertGameInspectSteal(t, inspect);
     UpdateCursorBaseline(t, inspect, doPresent, dragFollow, lvl, cur, r);
@@ -2810,6 +2849,7 @@ static void WriteTestTelemetry(TickState& t, const LARGE_INTEGER& now, double dt
 }
 
 static void RunTick(TickState& t) {
+    t.settleOk = false;   // RunActiveTick sets it
     TickWorkTimer workTimer(t);
     const TickClock clk = BeginTick(t);
     const LARGE_INTEGER now = clk.now;
@@ -2826,7 +2866,7 @@ static void RunTick(TickState& t) {
     const bool recenter = in.recenter;
     const double lvl = in.lvl;
 
-    const TickModes md = ResolveTickModes(t, lvl, now);
+    const TickModes md = ResolveTickModes(t, lvl, now, woke);
     const int rawDx = md.rawDx, rawDy = md.rawDy;
     const bool zoomed = md.zoomed, inspect = md.inspect, active = md.active;
     const bool panArmed = md.panArmed;
@@ -3565,7 +3605,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // MagSetFullscreenTransform and back up DWM's desktop-transform queue (~1-2 s of view lag).
     while (running) {
         MSG msg;
+        bool hadMessage = false;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            hadMessage = true;
             if (msg.message == WM_QUIT) { running = false; break; }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -3748,8 +3790,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             }
         }
 
-        RunTick(ts);
-
+        // A skipped pass leaves ts.prev alone, and the next full tick counts as a wake: wall-clock gates get
+        // the real time, everything that moves gets one frame (BeginTick).
+        const bool gated = dwmPaces && ts.settleOk;
+        if (ts.settle.runTick({ gated, gated && SettleActivity(ts, hadMessage) }, GetTickCount64())) {
+            RunTick(ts);
+        } else {
+            ts.wokeFromIdle = true;
+        }
 
         if (dwmPaces) {
             LARGE_INTEGER fa; QueryPerformanceCounter(&fa);

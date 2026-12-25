@@ -68,6 +68,11 @@ public:
     // The zoom-out is still waiting for the real pointer: the sprite stands in (PointerHandover), or the
     // scheme reload is on its way.
     bool givingPointerBack() const { return handover_.givingBack() || restorePending(); }
+    // The applied level is still on its way after the zoom controller stopped (the txMaxStepPct cap, #148):
+    // the settled gate must keep every tick until it lands.
+    bool levelMoving() const { return levelMoving_; }
+    // Legacy sprite session: a window has come up over the drawn pointer, keepOnTop must run.
+    bool spriteCovered() const { return active_ && !nativeSession_ && sprite_ && sprite_->showingCursor() && sprite_->displaced(); }
     // Another engine starts a session: its pointer must not share the screen with a leaving sprite.
     void endPointerHandover();
     // The hide-cursor hotkey also works at 1x: while it is on, the zoom-out (setActive(false)) leaves
@@ -149,6 +154,7 @@ private:
     int  lastOffX_ = 0, lastOffY_ = 0, lastTxX_ = 0, lastTxY_ = 0;   // last applied transform
     double lastLevel_ = 0.0;
     double lastRequestedLevel_ = 0.0;
+    bool levelMoving_ = false;    // the last present() changed the level, or owes a step
     bool rampStepHeld_ = false;   // the last tick held the level for RampStepHeld (#429)
     double sessionMaxLevel_ = 0.0;      // logged at teardown: scripted-run engagement proof
     unsigned long long lastChangeMs_ = 0;            // when the transform last REALLY changed
