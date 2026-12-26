@@ -3,6 +3,19 @@
 One section per version, newest first, in plain words. The release page shows the section of its
 version.
 
+## 0.11.3
+
+- Fixed: while zoomed with Render or Backdrop, panning over an app that keeps setting its pointer (Chrome, Electron
+  apps such as VS Code or Slack) made Wind's memory grow by several GB and its CPU climb with it until you zoomed out.
+  Wind now stays at about 17 MB.
+- Faster: Wind uses much less CPU almost everywhere (measured against 0.11.2 on the same Mac):
+  - at 1x with the mouse moving, about 10 times less;
+  - Render and Backdrop panning with a fast mouse, about half; over Chrome, about 5 times less;
+  - Render and Backdrop zoomed and still, about a third less, and Wind wakes about 10 times less often, so it can
+    run on the efficiency cores;
+  - Transform panning, about a quarter less.
+- Wind writes its log in small batches instead of line by line.
+
 ## 0.11.2
 
 - New: Wind keeps a health log (`~/Library/Logs/Wind/health.log`) across restarts, so problems that are hard to make
