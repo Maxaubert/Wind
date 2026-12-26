@@ -24,9 +24,12 @@ def take_screen():
         print("another Wind test run is using the screen; waiting for it", flush=True)
         fcntl.flock(_lock, fcntl.LOCK_EX)
 
-def relaunch_with_channel(direct=False, extra=None):
+def relaunch_with_channel(direct=False, extra=None, app=None):
     """The command channel exists only in test builds: build build/test/Wind.app, run it instead of
-    the installed Wind, and bring the installed one back on exit."""
+    the installed Wind, and bring the installed one back on exit. `app`: run that test build instead
+    (no build; an A/B copy of another commit, scripts/perf_bench.py --app). WIND_APP=path does the same
+    for any suite."""
+    app = app or os.environ.get("WIND_APP")
     os.makedirs(os.path.join(ROOT, "build"), exist_ok=True)
     take_screen()
     # WIND_ENGINE=draw runs any suite on the draw engine (started directly: no permission prompt).
@@ -41,7 +44,9 @@ def relaunch_with_channel(direct=False, extra=None):
         extra = dict(extra or {}, cursor=os.environ["WIND_CURSOR"])
     if os.environ.get("WIND_SCALING"):             # WIND_SCALING=1: Render scaling (renderScaling) xBR
         extra = dict(extra or {}, renderScaling=int(os.environ["WIND_SCALING"]))
-    subprocess.run([os.path.join(ROOT, "scripts/build.sh"), "test"], check=True, stdout=subprocess.DEVNULL)
+    if not app:
+        subprocess.run([os.path.join(ROOT, "scripts/build.sh"), "test"], check=True, stdout=subprocess.DEVNULL)
+    app = app or os.path.join(ROOT, "build/test/Wind.app")
     kill_all_wind()
     # Checks assume Wind's defaults for the feel settings, not the owner's own (a slowed zoom made the
     # zoom checks fail): run on defaults, and put the owner's config file back exactly on exit.
@@ -64,10 +69,10 @@ def relaunch_with_channel(direct=False, extra=None):
         # (WIND_DRAW_CAPTURABLE=1): the ground-truth tools read the zoomed screen through it. Shipped, it is
         # left out of other apps' captures; scripts/e2e_draw.py checks that with `drawshare hidden`.
         env = dict(os.environ); env.setdefault("WIND_DRAW_CAPTURABLE", "1")
-        subprocess.Popen([os.path.join(ROOT, "build/test/Wind.app/Contents/MacOS/Wind")], env=env,
+        subprocess.Popen([os.path.join(app, "Contents/MacOS/Wind")], env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     else:
-        subprocess.run(["open", "-n", os.path.join(ROOT, "build/test/Wind.app")])
+        subprocess.run(["open", "-n", app])
     time.sleep(2.0)
     def restore():
         kill_all_wind()

@@ -18,6 +18,8 @@ final class WindCursor {
     private var panel: NSPanel?
     private let image = CALayer()
     private var lastCheck = 0.0
+    private var lastSeed: UInt32 = 0
+    private(set) var shapeChanges = 0           // test state: the drawn shape changed this many times
     private var key: Data?
     private var shapeGen = -2                       // ClearCursor's shape counter last read
     private var hotSpot = CGPoint.zero
@@ -53,39 +55,39 @@ final class WindCursor {
             // render's now; giving it back here left it showing next to the drawn one (owner 2026-11-02).
             else if !DrawZoom.shared.drawsCursor { SkyLight.forceHidden = false; SkyLight.restoreWanted() }
         }
-        guard on, let p else { panel?.orderOut(nil); drawnAt = nil; return }
+        // An already hidden panel is left alone: an orderOut is a WindowServer call (about 0.1 ms) on every tick.
+        guard on, let p else { if panel?.isVisible == true { panel?.orderOut(nil) }; drawnAt = nil; return }
         let panel = self.panel ?? make()
         let now = CACurrentMediaTime()
         // macOS can show the real cursor again (entering the Dock, an app switch): checked every frame
         // (one shared-memory byte), not every 0.1 s, so it never shows for more than a frame.
         SkyLight.hideRealCursor(clear: false)
-        // The shape (arrow, I-beam, ...) changes rarely; an app's new cursor is drawn at once.
-        if now - lastCheck > 0.1 || ClearCursor.shared.generation != shapeGen {
-            lastCheck = now
+        // The shape (arrow, I-beam, ...) changes rarely; an app's new cursor is drawn at once. Read only when some
+        // process set a cursor (the seed, one shared byte) or once a second: the read every 0.1 s was 2.5 ms median
+        // and 12 ms p99 of the tick on macOS's zoom (2026-12-23 swarm, s-tick-2).
+        let seed = SkyLight.cursorSeed
+        if !shapeInFlight && (now - lastCheck > 1 || (seed != lastSeed && now - lastCheck > 0.1) || ClearCursor.shared.generation != shapeGen) {
+            lastCheck = now; lastSeed = seed
             if WindCursor.probe {
                 if key == nil {
                     key = Data([1]); size = CGSize(width: 12, height: 12); hotSpot = CGPoint(x: 6, y: 6)
                     image.contents = nil; image.backgroundColor = CGColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
                 }
-            } else if let cur = currentShape() {
-                let img = cur.image
-                let k = img.tiffRepresentation          // same size and hotspot can be another cursor
-                if k != key {
-                    key = k; size = img.size; hotSpot = cur.hotSpot
-                    var r = CGRect(origin: .zero, size: img.size)
-                    var cg = img.cgImage(forProposedRect: &r, context: nil, hints: nil)
-                    #if WIND_TEST_CHANNEL
-                    // WIND_CURSOR_SHAPE_PROBE: the shape as a magenta silhouette, for scripts/cursor_shape_truth.py.
-                    if ProcessInfo.processInfo.environment["WIND_CURSOR_SHAPE_PROBE"] != nil, let src = cg,
-                       let ctx = CGContext(data: nil, width: src.width, height: src.height, bitsPerComponent: 8, bytesPerRow: 0,
-                                           space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
-                        let rect = CGRect(x: 0, y: 0, width: src.width, height: src.height)
-                        ctx.clip(to: rect, mask: src)
-                        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 1, alpha: 1)); ctx.fill(rect)
-                        cg = ctx.makeImage()
+            } else if ClearCursor.shared.generation != -1 {
+                // ClearCursor keeps the app's cursor: a cached object, read here at once.
+                if let r = queueCPU("wind.cursorshape") { WindCursor.readShape(ClearCursor.shared.shape()) } { apply(r) }
+            } else {
+                // macOS's zoom: the read is a WindowServer copy of every cursor image (SLSCopyRegisteredCursorImages,
+                // 7 ms a read while panning, more than half the tick, 2026-12-23), so it goes off the main thread
+                // and the result lands a frame later, with a wake (the tick sleeps while the view is still).
+                shapeInFlight = true; shapeGen = ClearCursor.shared.generation
+                WindCursor.shapeQueue.async { [weak self] in
+                    let r = WindCursor.readShape(ClearCursor.shared.shape())
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.shapeInFlight = false
+                        if let r, r.key != self.key { self.apply(r); self.onShape?() }
                     }
-                    #endif
-                    pendingShape = .some(cg)
                 }
             }
         }
@@ -95,11 +97,39 @@ final class WindCursor {
         commit()
     }
 
-    /// The cursor to draw: the app's (ClearCursor keeps it while the real one is transparent).
-    private func currentShape() -> NSCursor? {
-        let (cur, gen) = ClearCursor.shared.shape()
-        shapeGen = gen
-        return cur
+    private struct Shape { let key: Data?; let size: CGSize; let hotSpot: CGPoint; let cg: CGImage?; let gen: Int }
+    private static let shapeQueue = DispatchQueue(label: "wind.cursorshape", qos: .userInteractive)
+    private var shapeInFlight = false
+    /// Main thread: a new shape was read off the main thread (Magnifier wakes the tick to draw it).
+    var onShape: (() -> Void)?
+
+    /// The cursor to draw (the app's: ClearCursor keeps it while the real one is transparent), as drawable data.
+    /// Any thread: NSCursor and the image calls are thread-safe for reading (ClearCursor's poll thread reads it too).
+    private static func readShape(_ s: (NSCursor?, Int)) -> Shape? {
+        guard let cur = s.0 else { return nil }
+        let img = cur.image
+        let k = img.cursorKey                       // same size and hotspot can be another cursor
+        var r = CGRect(origin: .zero, size: img.size)
+        var cg = img.cgImage(forProposedRect: &r, context: nil, hints: nil)
+        #if WIND_TEST_CHANNEL
+        // WIND_CURSOR_SHAPE_PROBE: the shape as a magenta silhouette, for scripts/cursor_shape_truth.py.
+        if ProcessInfo.processInfo.environment["WIND_CURSOR_SHAPE_PROBE"] != nil, let src = cg,
+           let ctx = CGContext(data: nil, width: src.width, height: src.height, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            let rect = CGRect(x: 0, y: 0, width: src.width, height: src.height)
+            ctx.clip(to: rect, mask: src)
+            ctx.setFillColor(CGColor(red: 1, green: 0, blue: 1, alpha: 1)); ctx.fill(rect)
+            cg = ctx.makeImage()
+        }
+        #endif
+        return Shape(key: k, size: img.size, hotSpot: cur.hotSpot, cg: cg, gen: s.1)
+    }
+
+    private func apply(_ r: Shape) {
+        shapeGen = r.gen
+        guard r.key != key else { return }
+        key = r.key; size = r.size; hotSpot = r.hotSpot; shapeChanges += 1
+        pendingShape = .some(r.cg)
     }
 
     /// Move the drawn cursor only (it must be showing) and commit at once: called just before a

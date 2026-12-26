@@ -113,11 +113,30 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var latestBuffer: CVPixelBuffer?          // its buffer, held so the capture does not reuse it under a pass
     private var idleStop: DispatchWorkItem?
     private var lastCursorCheck = 0.0
+    private var lastCursorSeed: UInt32 = 0
     private var cursorKey: Data?
     private var cursorGen = -2                      // ClearCursor's shape counter last drawn
     private var cursorHotSpot = CGPoint.zero
     private var cursorSize = CGSize.zero
     private var observing = false
+    /// The main screen as the tick needs it, cached: NSScreen.screens built and bridged an array 3-5 times per tick
+    /// (2026-12-24 profile). Dropped on every screen-parameters change (before screensChanged reads it).
+    private struct Primary { var frame: CGRect; var scale: CGFloat; var count: Int }
+    private var primaryCache: Primary?
+    private var primaryObserved = false
+    private var primary: Primary? {
+        if let p = primaryCache { return p }
+        if !primaryObserved {
+            primaryObserved = true
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.primaryCache = nil
+            }
+        }
+        let all = NSScreen.screens
+        guard let s = all.first else { return nil }
+        primaryCache = Primary(frame: s.frame, scale: s.backingScaleFactor, count: all.count)
+        return primaryCache
+    }
     /// Frames shown since the overlay appeared (tests and logs).
     private(set) var frames = 0
     /// Wind wants the pointer hidden (caret tracking, Inspect, the hide-cursor bind).
@@ -128,10 +147,55 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     nonisolated(unsafe) private static var beat = CACurrentMediaTime()
     nonisolated(unsafe) private static var overlayUp = false
 
+    // Background mouse moves. AppKit asks WindowServer for every pointer move once the pointer is inside the
+    // overlay (SkyLight.setBackgroundMoves), and Wind never uses them: it pans from its event tap. Taking the
+    // bit off while the overlay is up cut a 1000 Hz pan from 137 to 63 ms/s on Backdrop and 173 to 102 on
+    // Render (NSEventThread 30 ms/s to 0), 125 Hz Backdrop 64 to 52 (2026-12-24). The moves themselves say
+    // when AppKit has set it again, so there is no polling: the first one clears it. AppKit's orderOut in
+    // hide() clears the bit on its own; the panel and Settings opening give it back (wantMoves).
+    /// A Wind window that needs pointer moves while Wind is in the background is open (the menu bar panel's
+    /// hover, the Settings page). Set by AppDelegate.
+    nonisolated(unsafe) static var keepMoves: () -> Bool = { false }
+    nonisolated(unsafe) private static var movesMonitor: Any?
+    nonisolated(unsafe) private static var movesDropped = false
+    nonisolated(unsafe) private static var movesCheckedAt = 0.0
+    #if WIND_TEST_CHANNEL
+    /// Times Wind took the bit off, and the moves it swallowed meanwhile (state drawMoveDrops).
+    nonisolated(unsafe) static var moveDrops = (cleared: 0, swallowed: 0)
+    #endif
+    private static func watchMoves() {
+        guard movesMonitor == nil else { return }
+        movesMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { e in
+            guard DrawZoom.overlayUp, !DrawZoom.keepMoves() else { return e }
+            #if WIND_TEST_CHANNEL
+            DrawZoom.moveDrops.swallowed += 1
+            #endif
+            // At most 20 mask reads a second: moves also come while Wind is the active app, where the
+            // background bit is already off and a read per move would be a WindowServer call each.
+            let now = CACurrentMediaTime()
+            if now - DrawZoom.movesCheckedAt >= 0.05 {
+                DrawZoom.movesCheckedAt = now
+                if SkyLight.setBackgroundMoves(false) {
+                    DrawZoom.movesDropped = true
+                    #if WIND_TEST_CHANNEL
+                    DrawZoom.moveDrops.cleared += 1
+                    #endif
+                }
+            }
+            return nil
+        }
+    }
+    /// The panel or Settings opened: give the bit back if Wind took it while AppKit still wants it.
+    static func wantMoves() {
+        guard movesDropped else { return }
+        movesDropped = false
+        SkyLight.setBackgroundMoves(true)
+    }
+
     /// The view: centre in desktop points (top-left origin, fractional), scale > 1 shows it.
     func set(center c: CGPoint, scale s: Double) {
         if s <= 1.0001 { hide(); return }
-        if NSScreen.screens.count > 1 { fail("more than one display (not supported yet)"); return }
+        if (primary?.count ?? 0) > 1 { fail("more than one display (not supported yet)"); return }
         center = c; scale = s
         if window == nil { makeWindow() }
         if !visible {
@@ -147,6 +211,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             startWatchdog()
             idleStop?.cancel(); idleStop = nil
             // A warm stream already has the screen: show it at once (a cold start takes ~80 ms).
+            drainNewest()
             haveFrame = hasFrame
             pendingCapture = false
             if latest != nil {
@@ -161,13 +226,14 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             // and NSCursor.currentSystem each waited 2-8 ms on WindowServer in the first zoom tick.
             if haveFrame { CATransaction.begin(); CATransaction.setDisableActions(true); cursorShape(); CATransaction.commit(); lastCursorCheck = CACurrentMediaTime(); takeCursor() }
             window?.orderFrontRegardless()
+            DrawZoom.watchMoves()
             // Above password prompts too: they are captured like any window and then drawn magnified
             // once, and clicks land on them where drawn (the drawn cursor maps onto the real pointer).
             // Off the main thread: the two WindowServer calls took 3-6 ms in the first zoom tick, which
             // then came 11-14 ms late (2026-10-31).
             if let n = window?.windowNumber {
                 DrawZoom.placeQueue.async {
-                    let ok = SkyLight.placeAbovePrompts(windowNumber: n)
+                    let ok = queueCPU("wind.draw.place") { SkyLight.placeAbovePrompts(windowNumber: n) }
                     DispatchQueue.main.async { DrawZoom.abovePrompts = ok }
                 }
             }
@@ -223,16 +289,19 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         let L = max(scale, 1.0002)
         let px = (center.x * L - W / 2) / (L - 1), py = (center.y * L - H / 2) / (L - 1)
         let side = 2 * max(abs(px), abs(W - px), abs(py), abs(H - py)) + 8
-        b.setValue((1 / L - 1) / 2, forKey: "zoom")
-        b.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        let z = (1 / L - 1) / 2
+        if z != backdropZoom { backdropZoom = z; b.setValue(z, forKey: "zoom") }   // KVC: only when it changes
+        let bb = CGRect(x: 0, y: 0, width: side, height: side)
+        if b.bounds != bb { b.bounds = bb }
         let at = CGPoint(x: px, y: H - py)
         if abs(at.x - b.position.x) > 0.01 || abs(at.y - b.position.y) > 0.01 { backdropMovedAt = CACurrentMediaTime() }
         b.position = at
         // Always nearest: every other filter WindowServer takes here (cubic, linear, trilinear; lanczos and box
         // read as linear) greys a 1 px checker to 72-89% at 3x and 4.37x, nearest to 2% (backdrop_sharp.py,
         // owner 2026-11-08: "smoothness which makes things blurry", after xBR on Render had picked cubic here).
-        b.magnificationFilter = .nearest
+        if b.magnificationFilter != .nearest { b.magnificationFilter = .nearest }
     }
+    private var backdropZoom = Double.nan
 
     /// What is below reaches the screen only as far as the overlay's commit dirties the backdrop. With it idle
     /// a window changing below showed at its 1x place (re/2026-11-01-noslow-transform.md), and a commit that
@@ -276,6 +345,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// The newest captured frame onto the layer (inside the caller's transaction).
     private func showCapture() {
+        drainNewest()
         guard let l = latest else { return }
         image.contents = l; shownBuffer = latestBuffer
         pendingCapture = false; captureStale = false
@@ -336,6 +406,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         keepAlive?.invalidate(); keepAlive = nil
         DrawZoom.overlayUp = false
         window?.orderOut(nil)
+        DrawZoom.movesDropped = false                   // AppKit's orderOut takes the bit off itself
         SkyLight.forceHidden = false
         SkyLight.restoreWanted()                        // the real cursor as Wind wants it at 1x
         scheduleIdleStop()
@@ -485,8 +556,10 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         promptReading = true
         let id = DrawZoom.handedOver ? handoverWindow : nil
         DrawZoom.promptQueue.async { [weak self] in
-            let waitedFor = id.map(DrawZoom.windowOnScreen) ?? false
-            let blocking = waitedFor ? nil : DrawZoom.blockingWindow()
+            let (waitedFor, blocking) = queueCPU("wind.draw.prompts") { () -> (Bool, (id: Int, above: Bool, lock: Bool)?) in
+                let w = id.map(DrawZoom.windowOnScreen) ?? false
+                return (w, w ? nil : DrawZoom.blockingWindow())
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.promptReading = false
@@ -633,7 +706,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         generation += 1
         starting = false                             // a start in flight is dropped (its generation is old); a new one may begin (MB22)
         latest = nil; latestBuffer = nil; captureStale = false
-        capLock.lock(); capPrev = nil; capLock.unlock()
+        capLock.lock(); capPrev = nil; capNewest = nil; capLock.unlock()
         inFlight = nil; encodedView = nil
         upscaler?.release()
         if let s = stream { stream = nil; s.stopCapture { _ in } }
@@ -641,16 +714,30 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// The current system cursor's image and hotspot, if it changed.
     private func cursorShape() {
-        let (sys, gen) = ClearCursor.shared.shape()     // the app's cursor, not Wind's transparent one
+        let (sys, gen, known) = ClearCursor.shared.shapeAndKey()   // the app's cursor, not Wind's transparent one
+        // ClearCursor's counter moves with every new shape: the same one (the 1 s recheck) changed nothing.
+        if gen >= 0 && gen == cursorGen && cursorKey != nil { return }
         cursorGen = gen
         if let cur = sys {
             let img = cur.image
-            // Same size and hotspot can still be another cursor (resize, badges): compare pixels.
-            let key = img.tiffRepresentation
+            // Same size and hotspot can still be another cursor (resize, badges): compare pixels. ClearCursor's
+            // poll already read them for the shape it keeps.
+            let key = known ?? img.cursorKey
             if key != cursorKey {
                 cursorKey = key; cursorSize = img.size; cursorHotSpot = cur.hotSpot
+                // A shape seen before goes up as the same CGImage, which Core Animation has already prepared: a new
+                // one per change was decoded and colour-converted again in the commit (prepare_image, copy_image),
+                // on every hover between a hand and an arrow (2026-12-24 profile).
+                if let key, !DrawZoom.cursorProbes, let c = shapeCache[key], c.size == img.size {
+                    cursorLayer.contents = c.cg
+                    return
+                }
                 var r = CGRect(origin: .zero, size: img.size)
                 var cg = img.cgImage(forProposedRect: &r, context: nil, hints: nil)
+                if let key, let cg, !DrawZoom.cursorProbes {
+                    if shapeCache.count >= 16 { shapeCache.removeAll() }
+                    shapeCache[key] = (cg, img.size)
+                }
                 #if WIND_TEST_CHANNEL
                 // Test probes. WIND_CURSOR_PROBE: a fixed 12 x 12 pt magenta block on the hotspot, so
                 // scripts/cursor_truth.py measures where the cursor is, whatever its shape (a silhouette's
@@ -677,10 +764,18 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         }
     }
 
+    /// Drawn cursor images by their pixels and point size (cursorShape); at most 16, then it starts over.
+    private var shapeCache: [Data: (cg: CGImage, size: CGSize)] = [:]
+    #if WIND_TEST_CHANNEL
+    private static let cursorProbes = ProcessInfo.processInfo.environment["WIND_CURSOR_PROBE"] != nil || ProcessInfo.processInfo.environment["WIND_CURSOR_SHAPE_PROBE"] != nil
+    #else
+    private static let cursorProbes = false
+    #endif
+
     /// Called every tick with the pointer (desktop points): place the drawn cursor.
     func updateCursor(_ p: CGPoint) {
         DrawZoom.beat = CACurrentMediaTime()
-        guard visible, !NSScreen.screens.isEmpty else { return }
+        guard visible, primary != nil else { return }
         let now = CACurrentMediaTime()
         var shapeDue = false
         // macOS can show the real cursor again (entering the Dock, an app switch): checked every frame
@@ -691,13 +786,18 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         // Something else gave the real cursor back while the overlay shows a picture (Wind's cursor on
         // macOS's zoom going off right after a handover back): take it again at once.
         if haveFrame && !SkyLight.forceHidden && !lockUp { takeCursor() }
-        if now - lastCursorCheck > 0.1 && SkyLight.forceHidden {   // the shape (arrow, I-beam, ...) changes rarely
-            lastCursorCheck = now
+        // The shape (arrow, I-beam, ...) changes rarely. With ClearCursor on, its generation below says when; else
+        // only when some process set a cursor (the seed, one shared byte) or once a second: reading the cursor
+        // every 0.1 s was 2.5 ms median and 12 ms p99 of the tick (2026-12-23 swarm, s-tick-2).
+        let seed = SkyLight.cursorSeed
+        if SkyLight.forceHidden && (now - lastCursorCheck > 1 || (ClearCursor.shared.generation == -1 && seed != lastCursorSeed && now - lastCursorCheck > 0.1)) {
+            lastCursorCheck = now; lastCursorSeed = seed
             shapeDue = true
         }
         // An app set a new cursor (ClearCursor kept it): draw it this tick, not at the next 0.1 s check.
         if SkyLight.forceHidden && ClearCursor.shared.generation != cursorGen { shapeDue = true }
         lastTickAt = now
+        tickTookNet(now)
         lastPointer = p
         CATransaction.begin(); CATransaction.setDisableActions(true)
         // A new shape goes up in the same commit as its size and place, with no implicit animation:
@@ -719,7 +819,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// The drawn cursor, Wind's screenshot selection and Inspect's crosshair, mapped with `d`'s view
     /// (inside the caller's transaction).
     private func drawOverlay(_ d: Drawn) {
-        guard let screen = NSScreen.screens.first else { return }
+        guard let screen = primary else { return }
         let W = screen.frame.width, H = screen.frame.height
         let c = d.center, s = d.scale, p = d.pointer
         // Screen position of the pointer (top-left origin), then the layer frame (bottom-left).
@@ -757,12 +857,16 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var crossScale = 1.0
 
     private func layout() {
-        guard let screen = NSScreen.screens.first else { return }
+        guard let screen = primary else { return }
         let W = screen.frame.width, H = screen.frame.height
-        if visible { publishCapView(Upscaler.view(center: center, scale: scale, size: screen.frame.size), size: screen.frame.size, px: Double(latest?.width ?? Int(W * screen.backingScaleFactor)) / W) }
+        drainNewest()
+        if visible { publishCapView(Upscaler.view(center: center, scale: scale, size: screen.frame.size), size: screen.frame.size, px: Double(latest?.width ?? Int(W * screen.scale)) / W) }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        cursorLayer.magnificationFilter = activeScaling == .nearest ? .nearest : .linear   // xBR without its pass is Nearest
-        metal.frame = CGRect(x: 0, y: 0, width: W, height: H)
+        // Each written only when it changes: a layer property set to its own value still goes into the commit.
+        let cf: CALayerContentsFilter = activeScaling == .nearest ? .nearest : .linear   // xBR without its pass is Nearest
+        if cursorLayer.magnificationFilter != cf { cursorLayer.magnificationFilter = cf }
+        let mf = CGRect(x: 0, y: 0, width: W, height: H)
+        if metal.frame != mf { metal.frame = mf }
         if DrawZoom.backdrop {
             placeBackdrop(W, H)
             crossRoot.isHidden = crosshair == nil
@@ -771,8 +875,9 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             // Wind's own pass draws a screen-sized picture into the Metal layer (shown by show()). The view
             // moves with the next pass, the crosshair with it (drawOverlay at the tick).
         } else {
-            metal.isHidden = true; image.isHidden = false
-            image.magnificationFilter = .nearest          // Nearest, or xBR without its pass
+            if !metal.isHidden { metal.isHidden = true }
+            if image.isHidden { image.isHidden = false }
+            if image.magnificationFilter != .nearest { image.magnificationFilter = .nearest }   // Nearest, or xBR without its pass
             // The view moved over frames that were skipped as unchanged where it was: show the newest.
             if captureStale && haveFrame { showCapture() }
             // The desktop point at `center` sits at the screen centre.
@@ -853,6 +958,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// Resolution, scaling or the main display changed: resize the overlay and recapture.
     private func screensChanged() {
+        primaryCache = nil                           // whichever observer runs first
         guard let w = window, let screen = NSScreen.screens.first else { return }
         if NSScreen.screens.count > 1 && visible { fail("a second display was attached (not supported yet)"); return }
         // The Dock growing or shrinking as an app opens or quits posts this too, with nothing changed for
@@ -934,14 +1040,55 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         }
     }
 
+    private static let statusKey = SCStreamFrameInfo.status.rawValue as NSString
+    private static let dirtyKey = SCStreamFrameInfo.dirtyRects.rawValue as NSString
+    private static let colorSpaceKey = "IOSurfaceColorSpace" as CFString
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
+        queueCPU("wind.draw.capture") { captured(s, sb, type) }
+    }
+    private func captured(_ s: SCStream, _ sb: CMSampleBuffer, _ type: SCStreamOutputType) {
+        // The attachments are read as the CF objects they are: bridging them to a Swift [[SCStreamFrameInfo: Any]]
+        // copied the dictionary at every frame (12-18 samples of a Render profile at about 120 frames/s, 2026-12-24).
         guard type == .screen,
-              let att = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-              let st = att.first?[.status] as? Int, st == SCFrameStatus.complete.rawValue,
+              let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false), CFArrayGetCount(arr) > 0,
+              let raw = CFArrayGetValueAtIndex(arr, 0) else { return }
+        let info = unsafeBitCast(raw, to: NSDictionary.self)
+        guard let st = info[DrawZoom.statusKey] as? NSNumber, st.intValue == SCFrameStatus.complete.rawValue,
               let pb = CMSampleBufferGetImageBuffer(sb), let surf = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue() else { return }
+        // The capture's colour space comes as the display's ICC profile on every surface. As layer contents, Core
+        // Animation parsed it again at each swap (ColorSyncProfileCreate under the commit: 8-9 ms/s of main on a
+        // Render pan at 125 Hz, 2026-12-24). It is kept once here (the xBR drawable carries it) and taken off
+        // the surface: untagged, Core Animation shows it unconverted, as for the display's own profile (8 pt
+        // patches of Display P3 colours at 2x matched the 1x screen the same, 1380 of them; a Display P3
+        // tagged capture was off by 2 on 192).
+        let sref = unsafeBitCast(surf, to: IOSurfaceRef.self)
+        if let v = IOSurfaceCopyValue(sref, DrawZoom.colorSpaceKey) {
+            capLock.lock()
+            if capColorSpaceValue.map({ !CFEqual($0, v) }) ?? true { capColorSpaceValue = v; capColorSpace = Upscaler.colorSpace(value: v) }
+            capLock.unlock()
+            IOSurfaceRemoveValue(sref, DrawZoom.colorSpaceKey)
+        }
         // Wind's pass runs only for a change in the view (on this queue, before the main thread sees it).
-        let dirty = (att.first?[.dirtyRects] as? [Any])?.compactMap { ($0 as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
+        let dirty: [CGRect]? = (info[DrawZoom.dirtyKey] as? NSArray).map { a in
+            var out: [CGRect] = []; out.reserveCapacity(a.count)
+            for d in a { if let d = d as? NSDictionary, let r = CGRect(dictionaryRepresentation: d) { out.append(r) } }
+            return out
+        }
         let cmp = changedInView(pb, dirty: dirty)
+        // A frame that changed nothing in a shown view waits here for whoever reads it next (drainNewest) instead
+        // of a main-thread hop per frame; one still goes every 100 ms.
+        let now = CACurrentMediaTime()
+        capLock.lock()
+        if !cmp.changed && cmp.view != nil && now - capHopAt < 0.1 {
+            capNewest = (s, pb, surf)
+            #if WIND_TEST_CHANNEL
+            capCounts[4] += 1
+            #endif
+            capLock.unlock()
+            return
+        }
+        capHopAt = now; capNewest = nil
+        capLock.unlock()
         DispatchQueue.main.async {
             guard self.stream === s else { return }    // a stopped stream's late frames are dropped
             // Compared against a view that has moved since (the tick published a new one after this frame was
@@ -970,11 +1117,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 // While the zoom ticks, the next tick runs a pass for it (shown the tick after). A still
                 // view runs it here; so does a link that paused with this frame still unpassed.
                 if CACurrentMediaTime() - self.lastTickAt < 0.02 {
-                    let seq = self.captureSeq, arrived = CACurrentMediaTime()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
-                        guard self.visible, self.gpu, self.encodedSeq < seq, self.captureSeq == seq, self.lastTickAt < arrived else { return }
-                        self.presentNow()
-                    }
+                    self.netFrame = (self.captureSeq, CACurrentMediaTime()); self.armNet(CACurrentMediaTime() + 0.012)
                     return
                 }
                 Stall.time("present") { _ = self.presentNow() }
@@ -986,11 +1129,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 self.pendingCapture = true
                 // Only if the link paused: this frame, still pending, and no tick since it arrived.
                 // (Committing whatever was pending put a newer frame up off-phase; review 2026-10-31.)
-                let arrived = CACurrentMediaTime(), seq = self.captureSeq
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
-                    guard self.pendingCapture, self.captureSeq == seq, self.lastTickAt < arrived, self.visible else { return }
-                    CATransaction.begin(); CATransaction.setDisableActions(true); self.showCapture(); CATransaction.commit()
-                }
+                self.netFrame = (self.captureSeq, CACurrentMediaTime()); self.armNet(CACurrentMediaTime() + 0.012)
                 return
             }
             self.pendingCapture = false
@@ -1093,6 +1232,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// The picture again after the filter changed: the captured frame on the layer, or a pass of Wind's own.
     private func refreshPicture() {
+        drainNewest()
         guard visible, haveFrame, latest != nil else { layout(); return }
         if gpu { encodedView = nil; layout(); presentNow(); return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -1115,7 +1255,8 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// A pass for the current view, shown now: the first frame, a new captured frame while the view is
     /// still, a filter change. Waits for the GPU (1-2 ms); a tick never does (gpuTick).
     @discardableResult private func presentNow() -> Bool {
-        guard let u = upscaler, let src = latest, let screen = NSScreen.screens.first else { return false }
+        drainNewest()
+        guard let u = upscaler, let src = latest, let screen = primary else { return false }
         if let f = inFlight { f.buffer.waitUntilCompleted(); inFlight = nil }   // superseded by this one
         let uv = Upscaler.view(center: center, scale: scale, size: screen.frame.size)
         guard let dr = drawable(for: src) else { return false }
@@ -1133,6 +1274,67 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         return true
     }
 
+    // The safety net for a display link that pauses (the view stopped): a captured frame that waits for the
+    // next tick (netFrame: its captureSeq and arrival), or the pass a tick encoded for the next one to show
+    // (netFlight: its id and the tick's time), goes up 12 ms later if no tick came. One timer, re-armed, and
+    // disarmed by the tick that took them: an asyncAfter per frame and per pass was a main-thread wake each,
+    // nearly all of them finding the tick had already done it (2026-12-24: 110-250 fewer wakeups/s and 2-4 ms/s
+    // less on a steady pan; it still fires a few times per pan stop).
+    private var netFrame: (seq: Int, arrived: Double)?
+    private var netFlight: (id: Int, at: Double)?
+    private var netTimer: DispatchSourceTimer?
+    private var netDue = Double.infinity
+
+    private func armNet(_ due: Double) {
+        if netTimer == nil {
+            let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+            t.setEventHandler { [weak self] in self?.netFired() }
+            t.resume()
+            netTimer = t
+        }
+        guard due < netDue else { return }               // it fires earlier already, and re-arms for this then
+        netDue = due
+        netTimer?.schedule(deadline: .now() + max(0, due - CACurrentMediaTime()), repeating: .never, leeway: .microseconds(500))
+    }
+
+    /// A tick at `now` took whatever was waiting (the guards below would refuse it): no wake for it.
+    private func tickTookNet(_ now: Double) {
+        if let f = netFrame, f.arrived <= now { netFrame = nil }
+        if let g = netFlight, g.at < now { netFlight = nil }
+        if netFrame == nil && netFlight == nil && netDue < .infinity { netDue = .infinity; netTimer?.schedule(deadline: .distantFuture) }
+    }
+
+    private func netFired() {
+        netDue = .infinity
+        let now = CACurrentMediaTime()
+        if let f = netFrame, now >= f.arrived + 0.0115 {
+            netFrame = nil
+            if gpu {
+                if visible, encodedSeq < f.seq, captureSeq == f.seq, lastTickAt < f.arrived { presentNow() }
+            } else if pendingCapture, captureSeq == f.seq, lastTickAt < f.arrived, visible {
+                CATransaction.begin(); CATransaction.setDisableActions(true); showCapture(); CATransaction.commit()
+            }
+        }
+        if let g = netFlight, now >= g.at + 0.0115 {
+            netFlight = nil
+            if let f = inFlight, f.id == g.id, lastTickAt <= g.at, visible {
+                inFlight = nil
+                f.buffer.waitUntilCompleted()
+                if f.buffer.status != .completed { upscaleFailed("a pass failed") }
+                else {
+                    CATransaction.begin(); CATransaction.setDisableActions(true)
+                    show(f.drawable)
+                    drawnView = (f.drawn, f.uv)
+                    var d = f.drawn; d.pointer = lastPointer ?? d.pointer; d.shot = shot?.geom
+                    drawOverlay(d)
+                    CATransaction.commit()
+                }
+            }
+        }
+        let next = min(netFrame.map { $0.arrived + 0.012 } ?? .infinity, netFlight.map { $0.at + 0.012 } ?? .infinity)
+        if next < .infinity { armNet(next) }
+    }
+
     /// One tick with Wind's pass (inside the tick's transaction): show the pass the previous tick encoded,
     /// encode one for this tick if the view or the captured frame changed, and say what to draw on top.
     /// While the view moves the picture is one refresh behind, so the cursor, the selection and the
@@ -1140,7 +1342,8 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// and always on the right desktop point); a still view draws them as they are now.
     private func gpuTick(_ now: Drawn) -> Drawn {
         defer { prevTick = now }
-        guard let u = upscaler, let src = latest, let screen = NSScreen.screens.first else { return now }
+        drainNewest()
+        guard let u = upscaler, let src = latest, let screen = primary else { return now }
         if let f = inFlight {
             inFlight = nil
             if f.buffer.status != .completed && f.buffer.status != .error {
@@ -1163,18 +1366,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             inFlight = (dr, cb, now, uv, id)
             encodedView = uv; encodedSeq = captureSeq
             // The link can pause after this tick (the view stopped): show it anyway.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in
-                guard let self, let f = self.inFlight, f.id == id, self.lastTickAt <= at, self.visible else { return }
-                self.inFlight = nil
-                f.buffer.waitUntilCompleted()
-                guard f.buffer.status == .completed else { self.upscaleFailed("a pass failed"); return }
-                CATransaction.begin(); CATransaction.setDisableActions(true)
-                self.show(f.drawable)
-                self.drawnView = (f.drawn, f.uv)
-                var d = f.drawn; d.pointer = self.lastPointer ?? d.pointer; d.shot = self.shot?.geom
-                self.drawOverlay(d)
-                CATransaction.commit()
-            }
+            netFlight = (id, at); armNet(at + 0.012)
         }
         if let d = drawnView, d.uv != uv, let prev = prevTick { return Drawn(center: d.drawn.center, scale: d.drawn.scale, pointer: prev.pointer, crosshair: prev.crosshair, shot: (shot?.active ?? false) ? prev.shot : nil) }
         return now
@@ -1185,12 +1377,30 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private let capLock = NSLock()
     nonisolated(unsafe) private var capView: CGRect?
     nonisolated(unsafe) private var capPrev: CVPixelBuffer?
+    nonisolated(unsafe) private var capMovedAt = 0.0     // when capView last changed (CACurrentMediaTime)
+    // A still view got about 120 frames a second that changed nothing in it, each a main-thread hop that only
+    // swapped `latest`. The newest such frame is kept here, and taken by the next reader of `latest` on main
+    // (drainNewest); one hop still goes every 100 ms (capHopAt: the last one).
+    nonisolated(unsafe) private var capNewest: (stream: SCStream, buffer: CVPixelBuffer, surface: IOSurface)?
+    nonisolated(unsafe) private var capHopAt = 0.0
+    // The capture's colour space (from the surfaces' IOSurfaceColorSpace before it is taken off), for the xBR drawable.
+    nonisolated(unsafe) private var capColorSpaceValue: CFTypeRef?
+    nonisolated(unsafe) private var capColorSpace: CGColorSpace?
+
+    /// Main thread: the newest captured frame the capture queue kept back (nothing new in the view) becomes `latest`,
+    /// as its hop would have made it. Called by every reader of `latest`.
+    private func drainNewest() {
+        capLock.lock(); let n = capNewest; capNewest = nil; capLock.unlock()
+        guard let n, n.stream === stream else { return }
+        latestBuffer = n.buffer; latest = n.surface
+        if visible && haveFrame && !gpu { captureStale = true }
+    }
 
     /// Main thread: where the view is, for changedInView (nil: every frame counts).
     private func publishCapView(_ uv: Upscaler.View?, size: CGSize, px: Double) {
         let r = uv.map { CGRect(x: Double($0.uvMin.x) * size.width * px, y: Double($0.uvMin.y) * size.height * px,
                                 width: Double($0.uvMax.x - $0.uvMin.x) * size.width * px, height: Double($0.uvMax.y - $0.uvMin.y) * size.height * px).insetBy(dx: -6, dy: -6) }
-        capLock.lock(); capView = r; capLock.unlock()
+        capLock.lock(); if r != capView { capMovedAt = CACurrentMediaTime() }; capView = r; capLock.unlock()
         publishedCapView = r
     }
     /// The last view published to the capture queue (main thread's copy).
@@ -1203,9 +1413,33 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     /// still: WindowServer 41-54% CPU and the GPU 54-66%, against 3-5% and 4-9% now (scaling_truth,
     /// 2026-11-03). Changes outside the view (a menu-bar item animating at 40 Hz) cost nothing either.
     private func changedInView(_ pb: CVPixelBuffer, dirty: [CGRect]?) -> (changed: Bool, view: CGRect?) {
-        capLock.lock(); let view = capView, prev = capPrev; capPrev = pb; capLock.unlock()
-        return (changedInView(pb, prev: prev, view: view, dirty: dirty), view)
+        capLock.lock(); let view = capView, prev = capPrev, moving = CACurrentMediaTime() - capMovedAt < 0.025; capPrev = pb; capLock.unlock()
+        // While the view moves (or moved in the last 25 ms) every frame goes up anyway: one compared against a view
+        // that has moved since counts as changed on main, and an unchanged one is shown by the next layout
+        // (captureStale) or encoded by the next pass. So the compare's answer is unused then, and it was most of
+        // the capture queue: its buffer locks and memcmp took 24 ms/s on a steady pan, 2.3 without (2026-12-24).
+        // Only more frames count as changed, never fewer.
+        let changed = moving || changedInView(pb, prev: prev, view: view, dirty: dirty)
+        #if WIND_TEST_CHANNEL
+        // Where the capture's frames come from (perf_bench, 2026-12-24): all of them, those marked dirty over
+        // the whole screen (the overlay's own commits), those with a dirty rect in the view, and the changed ones.
+        let w = Double(CVPixelBufferGetWidth(pb)), h = Double(CVPixelBufferGetHeight(pb))
+        let fullDirty = dirty?.contains { $0.width >= w - 1 && $0.height >= h - 1 } ?? false
+        let hits = view.map { v in dirty?.contains { !$0.intersection(v).isNull && !$0.intersection(v).isEmpty } ?? true } ?? true
+        capLock.lock()
+        capCounts[0] += 1; if fullDirty { capCounts[1] += 1 }; if hits { capCounts[2] += 1 }; if changed { capCounts[3] += 1 }
+        capLock.unlock()
+        #endif
+        return (changed, view)
     }
+    #if WIND_TEST_CHANNEL
+    nonisolated(unsafe) private var capCounts = [0, 0, 0, 0, 0]
+    /// Capture frames since launch: all, full-screen dirty, dirty in the view, changed in the view (every frame while it moves).
+    var captureCounts: [String: Int] {
+        capLock.lock(); defer { capLock.unlock() }
+        return ["frames": capCounts[0], "fullDirty": capCounts[1], "hitsView": capCounts[2], "changed": capCounts[3], "kept": capCounts[4]]
+    }
+    #endif
     private func changedInView(_ pb: CVPixelBuffer, prev: CVPixelBuffer?, view: CGRect?, dirty: [CGRect]?) -> Bool {
         guard let r0 = view, let dirty, let prev,
               CVPixelBufferGetWidth(prev) == CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(prev) == CVPixelBufferGetHeight(pb) else { return true }
@@ -1230,13 +1464,14 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         if metal.device !== u.device { metal.device = u.device }
         let size = CGSize(width: src.width, height: src.height)
         if metal.drawableSize != size { metal.drawableSize = size }
-        if metalColorSpaceSet !== src {                  // checked once per capture surface (a handful cycle)
-            metalColorSpaceSet = src
-            if let cs = Upscaler.colorSpace(of: src), metal.colorspace != cs { metal.colorspace = cs }
+        capLock.lock(); let cs = capColorSpace; capLock.unlock()
+        if let cs, metalColorSpaceSet !== cs {          // the capture's own, kept as it came (captured())
+            metalColorSpaceSet = cs
+            if metal.colorspace != cs { metal.colorspace = cs }
         }
         return Stall.time("drawable") { metal.nextDrawable() }
     }
-    private var metalColorSpaceSet: IOSurface?
+    private var metalColorSpaceSet: CGColorSpace?
 
     /// Puts a finished pass on screen (inside the caller's transaction): the Metal layer replaces the image layer.
     /// A CAMetalLayer drawable, presented with the transaction: a new IOSurface as the image layer's contents
@@ -1278,6 +1513,7 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             fputs("Wind: main thread stuck for 3 s with the draw overlay up; quitting\n", stderr)
             Health.event("hang", "main thread stuck 3 s with the overlay up; Wind quit itself")
             Health.flush()                              // the health queue never waits for main
+            Log.flush()                                 // nor does the log queue
             exit(3)
         }
         t.resume()

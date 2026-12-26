@@ -3,12 +3,16 @@
 // vmouse: real HID pointer motion through Karabiner's virtual HID device (test harness for Wind).
 // Run as root. Reads stdin lines: "move <dx> <dy> <count> <interval_ms>", "wheel <notches> <count> <interval_ms>",
 // "type <text> [ms]" (a-z, 0-9, _ = space, < = backspace, > = tab, ^ = escape), "button <n> down|up", "ctrl down|up",
-// "mod opt|shift|cmd down|up", "key <hid usage, hex> down|up" (hold any key, e.g. 68 = F13), "quit".
+// "mod opt|shift|cmd down|up", "key <hid usage, hex> down|up" (hold any key, e.g. 68 = F13),
+// "pan <vx> <vy> <hz> <leg_ms> <secs>" (a steady square pan, see below), "quit".
 #include <atomic>
 #include <iostream>
 #include <sstream>
 #include <thread>
 #include <cmath>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_driver.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_service.hpp>
 
@@ -85,6 +89,35 @@ int main() {
       }
       report.x = 0; report.y = 0;
       client->async_post_report(report);
+    } else if (cmd == "pan") {
+      // pan <vx> <vy> <hz> <leg_ms> <secs>: reports at a steady <hz> (absolute deadlines on a time-constraint
+      // thread) moving vx counts/s right, then vy down, then left, then up, <leg_ms> each, for <secs>; fractional
+      // counts carried. "move" sleeps per report and every command ends in a 60 ms wait, so "move 14 0 6 8" in a
+      // loop came out at 50 reports/s in bursts, and 1 ms intervals at about 390/s (perf_bench, 2026-12-24).
+      double vx = 1750, vy = 1125, hz = 125, leg = 48, secs = 1; in >> vx >> vy >> hz >> leg >> secs;
+      mach_timebase_info_data_t tb; mach_timebase_info(&tb);
+      auto toAbs = [&](double s) { return (uint64_t)(s * 1e9 * tb.denom / tb.numer); };
+      thread_time_constraint_policy_data_t pol;
+      pol.period = (uint32_t)toAbs(1 / hz); pol.computation = (uint32_t)toAbs(0.0002);
+      pol.constraint = (uint32_t)toAbs(0.0005); pol.preemptible = 1;
+      thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&pol, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+      long n = lround(secs * hz); double ax = 0, ay = 0;
+      uint64_t t0 = mach_absolute_time();
+      for (long i = 0; i < n; ++i) {
+        int side = (int)(fmod(i / hz * 1000, 4 * leg) / leg);
+        double dx = side == 0 ? vx : side == 2 ? -vx : 0, dy = side == 1 ? vy : side == 3 ? -vy : 0;
+        ax += dx / hz; ay += dy / hz;
+        int ix = (int)lround(ax), iy = (int)lround(ay);
+        ax -= ix; ay -= iy;
+        report.x = static_cast<uint8_t>(static_cast<int8_t>(ix));
+        report.y = static_cast<uint8_t>(static_cast<int8_t>(iy));
+        client->async_post_report(report);
+        mach_wait_until(t0 + toAbs((i + 1) / hz));
+      }
+      report.x = 0; report.y = 0;
+      client->async_post_report(report);
+      thread_standard_policy_data_t std_pol = {};
+      thread_policy_set(mach_thread_self(), THREAD_STANDARD_POLICY, (thread_policy_t)&std_pol, THREAD_STANDARD_POLICY_COUNT);
     } else if (cmd == "ctrl") {
       // ctrl down|up: hold the left control key (for Ctrl+scroll)
       std::string st; in >> st;

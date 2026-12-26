@@ -25,6 +25,8 @@ import WindCore
 //   settings offscreen on|off  later opens place the window off every display, without focus
 //   settings js <base64>       run the decoded JS (an async function body) in the settings page;
 //                              the result goes to js.json (scripts/e2e_settings.py)
+//   evcount on|off|reset       count mouse-moved NSEvents per type and window (state moveEvents)
+//   evprop owns|bg on|off, setmask <hex>, cursorset (the arrow), mask: logs the background event mask
 //   drawshare hidden|shown     render's overlay left out of other apps' captures (shipped) or not
 //   updatefeed <url> <base>    the update check reads <url>, downloads may come from under <base>
 //   updateteam <team>|off      pretend the running app is signed by <team> (wrong-team refusal)
@@ -85,6 +87,12 @@ enum CommandChannel {
                 DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000) { leak(false) }
             } else { leak(w.count > 1 && w[1] == "on") }
         case "healthsummary": Health.summary()
+        case "evcount": MoveEventProbe.run(Array(w.dropFirst()))   // evcount on|off|reset: mouse-moved NSEvents (moveEvents)
+        case "evprop":                                  // evprop owns|bg on|off, setmask <hex>, cursorset, mask
+            if w.count > 1, w[1] == "cursorset" { NSCursor.arrow.set() }
+            if w.count > 1, w[1] == "clear" { if w.count > 2 && w[2] == "on" { ClearCursor.shared.start() } else { ClearCursor.shared.stop() } }
+            if w.count > 2, w[1] == "testwin" { testWindow(w[2]) }
+            SkyLight.testProp(Array(w.dropFirst()))
         case "drawshare": DrawZoom.shared.setHiddenFromCapture(w.count < 2 || w[1] != "shown")
         case "login": app.perform(Selector(("toggleLogin")))
         case "fixzoom": app.perform(Selector(("turnOffSystemZoom")))
@@ -110,6 +118,22 @@ enum CommandChannel {
         case "quit": NSApp.terminate(nil)
         default: break
         }
+    }
+
+    /// `evprop testwin on|off|nocr|front|prompts`: a small window like the overlay (which ones turn on the background
+    /// mouse-moved mask, MoveEventProbe 2026-12-24).
+    nonisolated(unsafe) private static var testWin: NSWindow?
+    private static func testWindow(_ how: String) {
+        if how == "off" { testWin?.orderOut(nil); testWin = nil; return }
+        let f = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 40, height: 40)
+        let w = NSWindow(contentRect: f, styleMask: .borderless, backing: .buffered, defer: false)
+        w.level = .screenSaver; w.ignoresMouseEvents = true; w.isReleasedWhenClosed = false
+        w.alphaValue = 0.02
+        if how == "nocr" { w.disableCursorRects() }
+        w.contentView = NSView(frame: CGRect(origin: .zero, size: f.size))
+        if how == "front" || how == "prompts" { w.orderFrontRegardless() } else { w.orderFront(nil) }
+        if how == "prompts" { Log.info("testwin placeAbovePrompts: \(SkyLight.placeAbovePrompts(windowNumber: w.windowNumber))") }
+        testWin = w
     }
 
     private static let source = CGEventSource(stateID: .hidSystemState)

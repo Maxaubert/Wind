@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let mag = Magnifier()
     private var statusItem: NSStatusItem!
     private var pollTimer: Timer?
-    private var configMTime: Date?
+    private var configMTime: ConfigStamp?
     private var started = false
     private var signalSources: [DispatchSourceSignal] = []
     /// The command channel lets any process running as this user drive Wind's Accessibility-backed
@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HIDGain.restoreSaved()
         Watchdog.spawn()
         Updater.cleanUpAfterUpdate()
+        DrawZoom.keepMoves = { [unowned self] in panel.isOpen || settingsWindow.isOpen }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = AppDelegate.statusIcon()
         statusItem.button?.imagePosition = .imageLeading
@@ -129,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HIDGain.shared.restoreNow()
         Health.summary(); Health.event("quit"); Health.flush()
         Log.info("Wind quit")
+        Log.flush()                                  // lines wait up to 250 ms in memory
     }
 
     private func installSignalHandlers() {
@@ -165,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func poll() {
         if !started { tryStart(prompt: false) }
         if polls % 8 == 0 { checkSystemZoom() }
+        if polls % 4 == 0 && (settingsWindow.isOpen || panel.isOpen) { refreshMacStatus() }
         if polls % 4 == 0 && settingsWindow.isOpen { settingsWindow.pushMacStatusIfChanged() }   // live permission status
         if polls % 4 == 0 { panel.pushMacStatusIfChanged() }
         polls += 1
@@ -236,12 +239,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// config.json's modification time, size and inode (an atomic replace gets a new one), or nil when it is
+    /// missing. One stat(): the poll's fileExists + attributesOfItem, 4 times a second, also looked up the
+    /// user's home folder each time (getpwuid_r; 4-7 samples in idle profiles, 2026-12-24).
+    private static func configStamp() -> ConfigStamp? {
+        var st = stat()
+        guard stat(Paths.config.path, &st) == 0 else { return nil }
+        return ConfigStamp(sec: st.st_mtimespec.tv_sec, nsec: st.st_mtimespec.tv_nsec, size: st.st_size, inode: st.st_ino)
+    }
+    struct ConfigStamp: Equatable { var sec: Int, nsec: Int, size: Int64, inode: UInt64 }
+
     private func loadConfig(force: Bool) {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: Paths.config.path) {
-            try? Config().encoded().write(to: Paths.config)
+        var m = AppDelegate.configStamp()
+        if m == nil {
+            try? Config().encoded().write(to: Paths.config, options: .atomic)
+            m = AppDelegate.configStamp()
         }
-        let m = (try? fm.attributesOfItem(atPath: Paths.config.path))?[.modificationDate] as? Date
         if !force && m == configMTime { return }
         configMTime = m
         do {
@@ -273,9 +286,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.error("config.json was unreadable; saved it as \(bad.lastPathComponent) before writing")
             configInvalid = false
         }
-        try? c.encoded().write(to: Paths.config)
+        try? c.encoded().write(to: Paths.config, options: .atomic)   // a reader never sees half a file
         loadConfig(force: true)
-        configMTime = (try? FileManager.default.attributesOfItem(atPath: Paths.config.path))?[.modificationDate] as? Date
+        configMTime = AppDelegate.configStamp()
     }
 
     // MARK: menu bar icon, panel and menu
@@ -360,9 +373,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Permissions, macOS Zoom shortcuts, login item and log level, for Settings and the panel.
     private func macStatusDict() -> [String: Any] {
-        ["accessibility": AXIsProcessTrusted(), "screenRecording": CGPreflightScreenCaptureAccess(),
-         "zoomShortcuts": zoomShortcuts, "loginItem": SMAppService.mainApp.status == .enabled,
-         "logLevel": mag.config.logLevel]
+        ["accessibility": AXIsProcessTrusted(), "screenRecording": statusCache.screenRecording,
+         "zoomShortcuts": zoomShortcuts, "loginItem": statusCache.loginItem, "logLevel": mag.config.logLevel]
+    }
+
+    // The screen recording and login item reads took 3-5 ms on the main thread (a TCC and a launchd round trip), once a
+    // second while Settings or the menu bar panel is open: one late frame a second while zoomed (2026-12-23 swarm,
+    // h-misc-1). They are read off the main thread and the pages get the cached values; a change is pushed when it lands.
+    private lazy var statusCache = (screenRecording: CGPreflightScreenCaptureAccess(), loginItem: SMAppService.mainApp.status == .enabled)
+    private var statusRefreshing = false
+    private static let statusQueue = DispatchQueue(label: "wind.status", qos: .userInitiated)
+    private func refreshMacStatus() {
+        if statusRefreshing { return }
+        statusRefreshing = true
+        AppDelegate.statusQueue.async {
+            let v = queueCPU("wind.status") { (screenRecording: CGPreflightScreenCaptureAccess(), loginItem: SMAppService.mainApp.status == .enabled) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.statusRefreshing = false
+                guard v != self.statusCache else { return }
+                self.statusCache = v
+                if self.settingsWindow.isOpen { self.settingsWindow.pushMacStatusIfChanged() }
+                self.panel.pushMacStatusIfChanged()
+            }
+        }
     }
 
     @objc private func openSettings() { showSettings(onboard: false) }
@@ -389,6 +423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let svc = SMAppService.mainApp
                 do { if value == "1" { try svc.register() } else { try svc.unregister() } }
                 catch { Log.error("open at login: \(error.localizedDescription)") }
+                self?.statusCache.loginItem = svc.status == .enabled
             case "showLog": NSWorkspace.shared.open(Paths.log)
             case "rerunSetup": self?.showSettings(onboard: true)
             default: Log.verbose("settings: unknown mac action \(action)")
@@ -419,6 +454,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let svc = SMAppService.mainApp
         do {
             if svc.status == .enabled { try svc.unregister() } else { try svc.register() }
+            statusCache.loginItem = svc.status == .enabled
             Log.info("open at login: \(svc.status == .enabled ? "on" : "off")")
         } catch {
             Log.error("open at login: \(error.localizedDescription)")
@@ -447,6 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let text = try? String(contentsOf: Paths.command, encoding: .utf8) else { return }
         try? fm.removeItem(at: Paths.command)
         for line in text.split(separator: "\n") { CommandChannel.run(String(line), self) }
+        Log.flush()                                  // a script reads the log right after its command
         writeState()
     }
 
@@ -529,18 +566,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "focusedWindow": focusedWindowTitle(), "keyFocusApp": keyFocusApp(),
             "screen": [CGDisplayBounds(CGMainDisplayID()).width, CGDisplayBounds(CGMainDisplayID()).height],
             "cursorVisible": SkyLight.cursorVisible, "look": [mag.inspectLookPoint.x, mag.inspectLookPoint.y],
-            "drawn": DrawZoom.shared.visible, "aboveOverlay": DrawZoom.ownersAboveOverlay(),
+            "drawn": DrawZoom.shared.visible, "windShapes": mag.windCursor.shapeChanges, "motionTap": mag.motionTapOn, "aboveOverlay": DrawZoom.ownersAboveOverlay(),
             // Visible = what the owner sees: shown by the hide count and the system cursor not Wind's
             // transparent one (read back, so a set refused over the Dock shows up as visible).
             // Shown alone = what SwiftUI hover checks (it must stay true while Wind draws the cursor).
             "realCursorVisible": SkyLight.realCursorVisible && !ClearCursor.shared.systemIsClear,
             "realCursorShown": SkyLight.realCursorVisible, "realCursorClear": ClearCursor.shared.isActive,
             "ownsCursor": SkyLight.ownsCursor,
-            "clearCursorCounts": ClearCursor.shared.counts,
+            "clearCursorCounts": ClearCursor.shared.counts, "clearCursorPoll": ClearCursor.shared.busyCounts,
             "health": ["leaks": Health.leaksSinceLaunch, "leaking": Health.leaking, "log": Health.url.path],
             "windCursor": mag.windCursorAt.map { [$0.x, $0.y] } ?? [],
             "cursorCovered": mag.cursorCovered ?? 0, "handedOver": DrawZoom.handedOver, "drawCapturing": DrawZoom.shared.capturing,
-            "drawHiddenFromCapture": DrawZoom.hiddenFromCapture, "drawFrames": DrawZoom.shared.frames,
+            "drawHiddenFromCapture": DrawZoom.hiddenFromCapture, "drawFrames": DrawZoom.shared.frames, "drawCapture": DrawZoom.shared.captureCounts, "moveEvents": MoveEventProbe.state, "drawMoveDrops": ["cleared": DrawZoom.moveDrops.cleared, "swallowed": DrawZoom.moveDrops.swallowed], "queueCpuMs": QueueCPU.ms,
             "windCursorWindow": mag.windCursor.serverBounds.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? [],
             "cross": mag.crosshairAt.map { [$0.x, $0.y] } ?? [],
             "shot": shotState(),

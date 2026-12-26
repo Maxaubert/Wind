@@ -28,6 +28,25 @@ enum Paths {
     static let log = logDir.appendingPathComponent("wind.log")
 }
 
+/// CPU time of work on Wind's own queues. Test builds add it up per label (state.json `queueCpuMs`,
+/// scripts/perf_bench.py): their worker threads have no name, so a per-thread split cannot tell them
+/// apart (2026-12-24). The installed app just runs the body.
+@inline(__always) func queueCPU<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
+    #if WIND_TEST_CHANNEL
+    let t0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    defer { QueueCPU.add(label, clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t0) }
+    #endif
+    return try body()
+}
+#if WIND_TEST_CHANNEL
+enum QueueCPU {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var ns: [String: UInt64] = [:]
+    static func add(_ label: String, _ d: UInt64) { lock.lock(); ns[label, default: 0] += d; lock.unlock() }
+    static var ms: [String: Double] { lock.lock(); defer { lock.unlock() }; return ns.mapValues { Double($0) / 1e6 } }
+}
+#endif
+
 enum Log {
     static var level = 1
     private static let queue = DispatchQueue(label: "wind.log")
@@ -44,17 +63,62 @@ enum Log {
         FileManager.default.createFile(atPath: p, contents: nil)
         return FileHandle(forWritingAtPath: p)
     }()
-    private static let fmt: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss.SSS"; return f
-    }()
+    // Lines wait in memory and go out in one write: 250 ms after the first one, at 32 KB, at once for an
+    // error, and at quit (test builds also before each command's state). The caller only appends under a
+    // lock (the stamp's seconds are cached). At logLevel 2 (the owner's) a zoomed tick logs several lines: a
+    // DateFormatter on the caller plus a queue hop and a write per line cost 4.6-7.4 ms/s on this queue on a
+    // Transform pan and 2-4 ms/s more on main. Now 0.5 ms/s, the pan 38.7 -> 25.4 ms/s in all (125 Hz,
+    // 2026-12-24). A 100 ms flush cost 20 wakeups a second more than the old per-line writes; 250 ms 6.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var pending = Data()           // under lock
+    nonisolated(unsafe) private static var flushQueued = false        // under lock
+    nonisolated(unsafe) private static var stampSecond = Int.min      // under lock
+    nonisolated(unsafe) private static var stampPrefix = ""           // under lock
+    private static let flushBytes = 32 << 10
 
     static func info(_ s: @autoclosure () -> String) { if level >= 1 { write(s()) } }
     static func verbose(_ s: @autoclosure () -> String) { if level >= 2 { write(s()) } }
-    static func error(_ s: String) { write("ERROR " + s) }
+    static func error(_ s: String) { write("ERROR " + s, now: true) }
 
-    private static func write(_ s: String) {
-        let line = "\(fmt.string(from: Date())) \(s)\n"
-        queue.async { handle?.write(Data(line.utf8)) }
+    /// Lines still waiting are written (quit, Wind quitting itself, tests). Not from the log queue.
+    static func flush() { queue.sync { writePending() } }
+
+    private static func write(_ s: String, now: Bool = false) {
+        let t = Date().timeIntervalSince1970
+        lock.lock()
+        pending.append(contentsOf: stamp(t).utf8)
+        pending.append(contentsOf: s.utf8)
+        pending.append(0x0A)
+        let soon = now || pending.count >= flushBytes
+        let later = !soon && !flushQueued
+        if later { flushQueued = true }
+        lock.unlock()
+        if soon { queue.async { queueCPU("wind.log") { writePending() } } }
+        else if later { queue.asyncAfter(deadline: .now() + 0.25) { queueCPU("wind.log") { writePending() } } }
+    }
+
+    /// "HH:mm:ss.SSS " in local time, as the DateFormatter wrote it (milliseconds cut, not rounded). Under lock.
+    private static func stamp(_ t: Double) -> String {
+        let sec = Int(t.rounded(.down))
+        if sec != stampSecond {
+            var tt = time_t(sec), tm = tm()
+            localtime_r(&tt, &tm)
+            stampSecond = sec
+            stampPrefix = String(format: "%02d:%02d:%02d.", tm.tm_hour, tm.tm_min, tm.tm_sec)
+        }
+        let ms = min(999, Int((t - Double(sec)) * 1000))
+        return stampPrefix + (ms < 10 ? "00" : ms < 100 ? "0" : "") + String(ms) + " "
+    }
+
+    /// Log queue only (so writes keep their order).
+    private static func writePending() {
+        lock.lock()
+        let d = pending
+        pending = Data()
+        flushQueued = false
+        lock.unlock()
+        guard !d.isEmpty else { return }
+        try? handle?.write(contentsOf: d)
     }
 }
 

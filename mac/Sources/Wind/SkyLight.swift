@@ -259,6 +259,39 @@ enum SkyLight {
         _ = setConnProp?(cid, cid, "AlwaysOwnsCursor" as CFString, own ? kCFBooleanTrue : kCFBooleanFalse)
         ownsCursor = own
     }
+    // The connection's background event mask: the event types WindowServer sends Wind while another app is
+    // active. AppKit sets bit 0x20 (kCGEventMouseMoved) once the pointer is inside the full-screen DrawZoom
+    // overlay (-[NSWindow _updateMouseMovedState] from tracking-area enter/exit routing, proven with lldb
+    // 2026-12-24), even though it ignores mouse events, so Wind got every pointer move as an NSEvent while
+    // zoomed on Backdrop and Render (825/s at a 1000 Hz pan) and pans from its event tap anyway.
+    private typealias GetBgMaskFn = @convention(c) (Int32, UnsafeMutablePointer<UInt32>) -> Int32
+    private static let getBgMask = sym("SLSGetBackgroundEventMask", GetBgMaskFn.self)
+    private typealias SetBgMaskFn = @convention(c) (Int32, UInt32) -> Int32
+    private static let setBgMask = sym("SLSSetBackgroundEventMask", SetBgMaskFn.self)
+    static let backgroundMoveBit: UInt32 = 1 << 5
+    /// Turn the background mouse-moved bit on or off, leaving the other bits; true when it changed. Main thread.
+    @discardableResult
+    static func setBackgroundMoves(_ on: Bool) -> Bool {
+        guard let get = getBgMask, let set = setBgMask else { return false }
+        var m: UInt32 = 0
+        guard get(cid, &m) == 0, ((m & backgroundMoveBit) != 0) != on else { return false }
+        return set(cid, on ? m | backgroundMoveBit : m & ~backgroundMoveBit) == 0
+    }
+    #if WIND_TEST_CHANNEL
+    /// Test builds (`evprop owns|bg on|off`, `evprop mask`): flip the connection's cursor properties and read
+    /// its background event mask (`evprop setmask <hex>`, `evprop cursorset` sets the arrow), to see which one routes mouse moves to Wind (MoveEventProbe, 2026-12-24).
+    static func testProp(_ w: [String]) {
+        if w.count > 1, w[0] == "setmask", let m = UInt32(w[1], radix: 16) { Log.info("evprop setmask -> \(setBgMask?(cid, m) ?? -1)") }
+        if w.count > 1, w[0] == "owns" {
+            _ = setConnProp?(cid, cid, "AlwaysOwnsCursor" as CFString, w[1] == "on" ? kCFBooleanTrue : kCFBooleanFalse)
+        } else if w.count > 1, w[0] == "bg" {
+            _ = setConnProp?(cid, cid, "SetsCursorInBackground" as CFString, w[1] == "on" ? kCFBooleanTrue : kCFBooleanFalse)
+        }
+        var m: UInt32 = 0
+        let r = getBgMask?(cid, &m) ?? -1
+        Log.info(String(format: "evprop %@: background event mask 0x%08x (err %d, owns flag %d)", w.joined(separator: " "), m, r, ownsCursor ? 1 : 0))
+    }
+    #endif
     /// Keep the flag while Wind hides the cursor or shows it transparent; drop it once neither.
     static func updateOwnsCursor() { setOwnsCursor(cursorHidden || ClearCursor.shared.isActive) }
 

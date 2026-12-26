@@ -785,6 +785,10 @@ A `TickCtx` struct carries the tick's locals from phase to phase; Wind's own sta
   the writes, the carry model for the next tick, and the idle sleep.
 After `readRawAndHoldBack` a `defer` in the driver makes this tick's raw counts the previous ones
 (`prevRawMotion`, `prevRawStep`) on every exit. Keep it in the driver, never in a phase.
+On Backdrop and Render with the overlay already up, the driver opens one `CATransaction` for the whole tick
+(declared before that `defer`, so it commits last): the view (`layout`) and the drawn cursor (`updateCursor`)
+nest in it and reach WindowServer in one commit instead of two (2026-12-24). Not on Transform, whose cursor
+and crosshair flush before the zoom write, and not on the tick that orders the overlay in.
 
 ## One read per tick (2026-10-30, after the explorer)
 
@@ -904,6 +908,16 @@ magnified in a click-through overlay (level screenSaver+1) above everything (`Dr
 - **Cursor**: the real cursor is made transparent (`SkyLight.forceHidden`, `ClearCursor`) and the app's
   current cursor (arrow, I-beam, ...) is drawn, scaled by the level, at the pointer.
   Wind's other hide/show calls only decide whether the drawn cursor shows.
+- **No background mouse moves** (2026-12-24, Backdrop too): once the pointer is inside the full-screen
+  overlay, AppKit sets bit 0x20 (mouse moved) of Wind's background event mask
+  (`-[NSWindow _updateMouseMovedState]` from tracking-area enter/exit routing; `ignoresMouseEvents` does not
+  stop it), so every pointer move came to Wind as an NSEvent it never used (825/s at a 1000 Hz pan; the
+  NSEventThread alone took about 30 ms/s). A local monitor in `DrawZoom` takes the bit off with
+  `SkyLight.setBackgroundMoves(false)` at the first move while the overlay is up, and swallows the moves
+  until then (2-4 per session measured). No polling: a move is the sign AppKit set it again. While the menu
+  bar panel or Settings is open the bit stays (`DrawZoom.keepMoves`), and their opening gives it back
+  (`wantMoves`); the overlay's orderOut clears it as before. Measured A/B, load 2.4-4.7: Backdrop 1000 Hz pan
+  123-127 -> 55-62 ms/s, 125 Hz 60 -> 42-51; Render 1000 Hz 132 -> 61-65, 125 Hz 70-71 -> 54-55.
 
 ### The real cursor while Wind draws its own: transparent, not hidden (2026-11-02)
 Owner: notification banners showed no hover (no close button) while zoomed, other hover did.
@@ -943,8 +957,13 @@ through) and macOS zoom itself are not involved (research/wind-mac/re/2026-11-02
   last session made the next arrow a "repeat" and a first-frame I-beam stuck until zoom-out, owner
   2026-11-07): for 0.5 s after each such set the poll thread also hides the real cursor, which no
   set shows through. It hides on that thread with its own balanced hide count (per process): on the main
-  thread each hide stopped the tick 10-30 ms. The poll keeps re-setting the transparent image meanwhile:
-  an app switch force-shows even a hidden cursor (the poll re-hides it). Hover arriving during the hide is ignored, and
+  thread each hide stopped the tick 10-30 ms. Under the hide the poll no longer answers each repeat with a
+  transparent set (2026-12-24): that set moved the seed and invited the next repeat, about 237 reads and sets a
+  second panning over Chrome (Backdrop pan@125 85 -> 55 ms/s, Render 130 -> 99). The real cursor keeps the app's
+  image meanwhile, so it is set transparent before the hide ends, when an app switch force-shows even a hidden
+  cursor (the poll re-hides it), and every 0.1 s as a probe that lets one repeat through to keep the hide going.
+  The poll thread drains an autorelease pool every pass: without one each read's cursor and image stayed until
+  zoom-out (2.1 GB after 20 s of panning over Chrome). Hover arriving during the hide is ignored, and
   with the hand still nothing looks again (owner 2026-11-04: a banner's close button only after a zoom), so the end of the
   hide posts a mouse move of no distance (`recheckHover`; `churn_truth.py` "arriving and stopping"). `scripts/churn_truth.py`, 1 ms outside
   sampler at 3x: `tools/cursorchurn` 3.92% -> 0.05-0.08%, the real ChatGPT window 0.98% -> 0.08% (the first
@@ -1148,7 +1167,11 @@ does not touch Render.
   Nearest, logged once). Each pass reads the captured IOSurface for the current view and writes a
   screen-sized drawable of a `CAMetalLayer` (`presentsWithTransaction`) that replaces the image layer.
   The drawable carries the capture's `IOSurfaceColorSpace`, or Core Animation converts it as sRGB
-  (desaturated).
+  (desaturated). The capture queue keeps that value once and takes it off each surface: as the image
+  layer's contents, a surface tagged with the display's ICC profile had it parsed again at every swap
+  (8-9 ms/s of main on a 125 Hz pan), and an untagged one shows unconverted, the same pixels. A named
+  space for the capture (`colorSpaceName` Display P3) is no fix: the display has no name, and the
+  round trip was off by 2 levels on 14% of the colour patches.
 - **One refresh behind, never a wait**: a tick encodes the pass for its view and presents the pass the
   previous tick encoded (waited for only if the GPU is late: 0-38 ticks in a 1.5 s pan). While the view
   moves, the drawn cursor, Wind's screenshot selection and Inspect's crosshair are drawn with the view
@@ -1167,6 +1190,12 @@ does not touch Render.
   such frame brought the next, a loop at the refresh rate that kept WindowServer at
   41-54% CPU and the GPU at 54-66% with the view still (main before 0.4.0). Now 2-6% and 3-11% (1x:
   1-2% and 2-3%). Changes outside the view (a menu-bar item at 40 Hz) cost nothing.
+  While the view moves (and for 25 ms after) the compare is skipped and every frame counts as changed: each
+  goes up anyway then, and the buffer locks and memcmp were most of the capture queue (24 ms/s on a steady
+  pan, 2.3 without, 2026-12-24).
+  A frame that changed nothing in a shown view makes no main-thread hop: the capture queue keeps the newest
+  one (`capNewest`) and every reader of `latest` takes it first (`drainNewest`); one hop still goes every
+  100 ms. A still 6x view's main thread went from 5.6-7.2 to 1.4-1.6 ms/s (2026-12-25).
   A frame compared against a view the tick has moved since counts as changed (a change in the strip just
   come into view stayed stale once the view stopped); `e2e_draw.py` checks a change in a still view and one
   outside it that the view then pans onto, in both modes (`scalecard patch`).
@@ -1218,7 +1247,8 @@ smooth (per tick +0.10% at the start, 2.13% at full speed, 144 Hz, speed 1.75). 
   delivers a frame about every refresh (~140/s while anything on screen moves), and each was
   committed in its own main-queue `CATransaction` at a random phase. While the zoom ticks
   (a tick in the last 20 ms), a captured frame now waits for the tick and goes up in the drawn
-  cursor's commit; if no tick comes within 12 ms it is committed on its own.
+  cursor's commit; if no tick comes within 12 ms it is committed on its own. That safety net (and xBR's
+  for a pass left in flight) is one re-armed timer that the tick disarms, not an asyncAfter per frame.
 - **First zoom tick**: CGDisplayHideCursor, NSCursor.currentSystem and placeAbovePrompts each
   waited 2-8 ms on WindowServer when called right after `orderFrontRegardless`. Cursor shape and
   hiding now run before the order-in and placeAbovePrompts on a serial background queue; the
