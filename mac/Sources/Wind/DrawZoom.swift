@@ -714,16 +714,30 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// The current system cursor's image and hotspot, if it changed.
     private func cursorShape() {
-        let (sys, gen) = ClearCursor.shared.shape()     // the app's cursor, not Wind's transparent one
+        let (sys, gen, known) = ClearCursor.shared.shapeAndKey()   // the app's cursor, not Wind's transparent one
+        // ClearCursor's counter moves with every new shape: the same one (the 1 s recheck) changed nothing.
+        if gen >= 0 && gen == cursorGen && cursorKey != nil { return }
         cursorGen = gen
         if let cur = sys {
             let img = cur.image
-            // Same size and hotspot can still be another cursor (resize, badges): compare pixels.
-            let key = img.cursorKey
+            // Same size and hotspot can still be another cursor (resize, badges): compare pixels. ClearCursor's
+            // poll already read them for the shape it keeps.
+            let key = known ?? img.cursorKey
             if key != cursorKey {
                 cursorKey = key; cursorSize = img.size; cursorHotSpot = cur.hotSpot
+                // A shape seen before goes up as the same CGImage, which Core Animation has already prepared: a new
+                // one per change was decoded and colour-converted again in the commit (prepare_image, copy_image),
+                // on every hover between a hand and an arrow (2026-12-24 profile).
+                if let key, !DrawZoom.cursorProbes, let c = shapeCache[key], c.size == img.size {
+                    cursorLayer.contents = c.cg
+                    return
+                }
                 var r = CGRect(origin: .zero, size: img.size)
                 var cg = img.cgImage(forProposedRect: &r, context: nil, hints: nil)
+                if let key, let cg, !DrawZoom.cursorProbes {
+                    if shapeCache.count >= 16 { shapeCache.removeAll() }
+                    shapeCache[key] = (cg, img.size)
+                }
                 #if WIND_TEST_CHANNEL
                 // Test probes. WIND_CURSOR_PROBE: a fixed 12 x 12 pt magenta block on the hotspot, so
                 // scripts/cursor_truth.py measures where the cursor is, whatever its shape (a silhouette's
@@ -749,6 +763,14 @@ final class DrawZoom: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             }
         }
     }
+
+    /// Drawn cursor images by their pixels and point size (cursorShape); at most 16, then it starts over.
+    private var shapeCache: [Data: (cg: CGImage, size: CGSize)] = [:]
+    #if WIND_TEST_CHANNEL
+    private static let cursorProbes = ProcessInfo.processInfo.environment["WIND_CURSOR_PROBE"] != nil || ProcessInfo.processInfo.environment["WIND_CURSOR_SHAPE_PROBE"] != nil
+    #else
+    private static let cursorProbes = false
+    #endif
 
     /// Called every tick with the pointer (desktop points): place the drawn cursor.
     func updateCursor(_ p: CGPoint) {

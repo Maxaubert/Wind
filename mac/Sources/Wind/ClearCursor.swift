@@ -125,6 +125,14 @@ final class ClearCursor: @unchecked Sendable {
         return (NSCursor.currentSystem, -1)
     }
 
+    /// shape() with the pixels the poll already read for it while active (nil key otherwise): the drawn cursor needs no second read.
+    func shapeAndKey() -> (cursor: NSCursor?, gen: Int, key: Data?) {
+        lock.lock()
+        if active { let r = (appCursor, shapeGen, appKey); lock.unlock(); return r }
+        lock.unlock()
+        return (NSCursor.currentSystem, -1, nil)
+    }
+
     /// The shape counter alone (cheap; -1 while inactive).
     var generation: Int { lock.lock(); defer { lock.unlock() }; return active ? shapeGen : -1 }
 
