@@ -1003,6 +1003,28 @@ void TransformModel::weldPointer(const MapResult& r, const PresentExtras& ex) {
     }
 }
 
+bool TransformModel::spriteDraws(double level, const PresentExtras& ex) const {
+    return !nativeSession_ && ex.drawCursor && !ex.cursorLocked && level > 1.0;
+}
+
+void TransformModel::leadSprite(const MapResult& r, double level, const PresentExtras& ex) {
+    // THE POINTER MOVES BEFORE THE VIEW (issue #682). The sprite move and the transform write are two
+    // calls, and DWM can compose between them. View first, that frame showed the pointer behind by the
+    // tick's pan times the zoom: 0.5 to 6.7% of moving frames, up to 240 px, seen as a second pointer
+    // trailing the first. Pointer first: none in 3313 captured frames (2026-12-26, 5x and 10x). The
+    // shape comes first too: a repaint takes milliseconds and moves the window for its new hotspot.
+    if (!spriteDraws(level, ex)) return;
+    shellPanel_ = ex.shellPanel;
+    updateSpriteLayer();
+    spriteShape_ = sprite_->refreshShape();
+    if (spriteShape_ != CursorSprite::ShapeStatus::Rendered) return;
+    const int sx = r.clickDesktopX + mon_.x, sy = r.clickDesktopY + mon_.y;
+    if (sx != lastSpriteX_ || sy != lastSpriteY_) {
+        sprite_->moveTo(sx, sy);
+        lastSpriteX_ = sx; lastSpriteY_ = sy;
+    }
+}
+
 void TransformModel::presentCursor(const MapResult& r, double level, const PresentExtras& ex) {
     shellPanel_ = ex.shellPanel;
     if (ex.cursorLocked && ex.drawCursor) {
@@ -1017,7 +1039,7 @@ void TransformModel::presentCursor(const MapResult& r, double level, const Prese
         sprite_->moveTo(r.clickDesktopX + mon_.x, r.clickDesktopY + mon_.y);
         lastSpriteX_ = INT_MIN;   // the legacy sprite's move dedupe must not skip its next move
         sprite_->keepOnTop();
-    } else if (!nativeSession_ && ex.drawCursor && level > 1.0) {
+    } else if (spriteDraws(level, ex)) {
         // Any level above 1x, not just above 1.001 (review #494): the session is active from the
         // first tick above 1.0 with the cursor set blanked, and a zoom can settle just above 1.0, so
         // a gap here left neither the sprite nor the real pointer on screen.
@@ -1029,16 +1051,11 @@ void TransformModel::presentCursor(const MapResult& r, double level, const Prese
         // or it froze in the edge zones (field 2026-08-26). When the APP hides its pointer (games,
         // video) only the sprite goes: giving the real one back reloaded the whole cursor scheme on
         // every such hide, and showed the 1x arrow when the app wanted its pointer again.
-        updateSpriteLayer();
-        const CursorSprite::ShapeStatus shape = sprite_->refreshShape();
+        // leadSprite has already read the shape and placed the sprite, ahead of the view write.
+        const CursorSprite::ShapeStatus shape = spriteShape_;
         appHidPointer_ = shape == CursorSprite::ShapeStatus::Hidden;
         if (shape == CursorSprite::ShapeStatus::Rendered) {
             if (!cursorHidden_ && handover_.hideRealNow(level)) hideRealPointer();
-            const int sx = r.clickDesktopX + mon_.x, sy = r.clickDesktopY + mon_.y;
-            if (sx != lastSpriteX_ || sy != lastSpriteY_) {
-                sprite_->moveTo(sx, sy);
-                lastSpriteX_ = sx; lastSpriteY_ = sy;
-            }
             sprite_->show();
             sprite_->keepOnTop();
         } else if (appHidPointer_) {
@@ -1162,6 +1179,7 @@ void TransformModel::present(const MapResult& r, double level, const Config& cfg
     bool trChanged = false, trRamping = ramping, trWarm = false;
     const double trLevel = applyLevel;
     const int trTxX = m.txX, trOffX = m.offX;
+    leadSprite(r, level, ex);
     // pauseWrites (issue #148): a click's injected cursor move is in flight - a transform write
     // racing a cursor-position update is the proven TDR, so those ticks write NOTHING. State is
     // untouched; the next unpaused tick lands the same values. (The native cursor's pixel-and-back

@@ -207,6 +207,12 @@ changes band (below, #645). Going back to the arrow waits 120 ms (`ArrowSettle`)
 the arrow on every mouse move (ChatGPT Skydive, up to about 90 ms), which flickered. Not ported: the hook write path, cadence gates and idle context release, all off or
 superseded before #369.
 
+**The pointer moves before the view (`leadSprite`, #682).** The sprite move and the transform write are two
+calls, and DWM can compose between them. View first, 0.5 to 6.7% of moving frames showed the pointer
+behind the centre by the tick's pan times the zoom (up to 240 screen px): it looked like a second pointer
+trailing the first. Pointer first: 0 of 3313 captured frames (2026-12-26, 5x and 10x). Keep the shape
+refresh ahead of the write too.
+
 ## Hiding the real pointer: blanker and crosshair
 
 Inspect and the hide-cursor hotkey (`cursorVisibility=never`) hide DWM's pointer in a transform

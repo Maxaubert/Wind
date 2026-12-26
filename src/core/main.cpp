@@ -3706,7 +3706,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         // The render model keeps its configurable self-pacing (blocking Present / DwmFlush). The
         // transform model submits via MagSetFullscreenTransform (no blocking present), so DwmFlush is
         // its ONLY coherent pace while zoomed: it blocks one composite per tick so the write and the
-        // pointer it is paired with land in the SAME frame. A plain timer lets them drift into
+        // pointer it is paired with normally land in the SAME frame (a composite can still fall between
+        // the two calls, so the pointer goes first: TransformModel::leadSprite, #682). A plain timer lets them drift into
         // different composites, so the cursor beats against the panning view (the flicker) - exactly
         // what DwmFlush prevents (and it paces at refresh, so no flood either). Bloom paces this way too.
         bool dwmPaces = zoomed && (renderModelActive ? (ts.cfg.dwmFlush != 0) : true);
