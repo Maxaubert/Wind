@@ -167,8 +167,13 @@ function Test-VirtualDisplayInstalled {
 }
 
 # Raw paths and modes go to disk first, so a crashed run can still be undone with -Restore.
+# A killed run leaves its snapshot and its test screen behind. With a real screen attached, clean that up
+# and save afresh: an old snapshot has stale adapter ids. A virtual-only layout is never saved, because
+# restoring it later would take the real screen off the desktop.
 function Save-DisplayLayout {
-  if (Test-Path $script:DisplaySnapshotPath) { return }   # the first snapshot is the real one
+  $now = @(Get-DisplayList)
+  if (@($now | Where-Object { -not $_.Virtual }).Count -eq 0) { return }
+  if (@($now | Where-Object Virtual).Count -gt 0) { Invoke-VirtualIdle; Remove-VirtualFromDesktop | Out-Null; Start-Sleep -Milliseconds 800 }
   $dir = Split-Path $script:DisplaySnapshotPath
   if (-not (Test-Path $dir)) { New-Item -ItemType Directory $dir | Out-Null }
   $l = Get-ActiveLayout
@@ -183,7 +188,15 @@ function Remove-VirtualFromDesktop {
   $keep = @($l.Paths | Where-Object { [WindCcd]::Target($_).path -notmatch $script:VddMatch })
   if ($keep.Count -eq $l.Paths.Count) { return 'none attached' }
   if ($keep.Count -eq 0) { return 'kept: it is the only screen' }
-  $r = [WindCcd]::ApplySubset([CcdPath[]]$keep, $l.Modes)
+  # A desktop needs a screen at (0,0). If the virtual one held it, shift the rest so the leftmost does.
+  $modes = $l.Modes
+  $src = @($keep | ForEach-Object { $_.source.modeInfoIdx } | Sort-Object -Unique)
+  if (-not ($src | Where-Object { $modes[$_].posX -eq 0 -and $modes[$_].posY -eq 0 })) {
+    $o = $modes[($src | Sort-Object { $modes[$_].posX } | Select-Object -First 1)]
+    $ox = $o.posX; $oy = $o.posY
+    foreach ($i in $src) { [WindCcd]::SetPos($modes, $i, $modes[$i].posX - $ox, $modes[$i].posY - $oy) }
+  }
+  $r = [WindCcd]::ApplySubset([CcdPath[]]$keep, $modes)
   if ($r -ne 0) { throw "SetDisplayConfig (detach) failed: $r" }
   'detached'
 }
@@ -194,7 +207,10 @@ function Remove-VirtualFromDesktop {
 # snapshot itself can hold a test mode (a run that started with the TV off saves a virtual-only layout).
 function Restore-DisplayLayout {
   Invoke-VirtualIdle
-  if (-not (Test-Path $script:DisplaySnapshotPath)) { Remove-VirtualFromDesktop | Out-Null; return 'restored' }
+  if (-not (Test-Path $script:DisplaySnapshotPath)) {
+    if ((Remove-VirtualFromDesktop) -like 'kept*') { return 'pending' }
+    return 'restored'
+  }
   $snap = Get-Content $script:DisplaySnapshotPath -Raw | ConvertFrom-Json
   [CcdPath[]]$paths = @($snap.paths | ForEach-Object { [WindCcd]::PathFrom($_) })
   [CcdMode[]]$modes = @($snap.modes | ForEach-Object { [WindCcd]::ModeFrom($_) })

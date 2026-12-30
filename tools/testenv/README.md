@@ -110,7 +110,9 @@ timing is noise. `run.ps1 -Display` decides what to do about it:
 
 The virtual screen must be primary because the transform engine magnifies the primary monitor only.
 The layout is saved to `results/display-layout.json` before any change and restored after each run.
-If the TV is still off at that point, the virtual screen stays and the snapshot is kept: run `-Restore`
+A run with the TV off saves nothing: there is no real layout to go back to. The nightly task runs with
+`-Display tv`, because a switch of screens ends the idle state and Task Scheduler then kills the run.
+If the TV is still off at that point, the virtual screen stays: run `-Restore`
 when the TV is back. Virtual monitors are detached from the desktop between runs.
 
 **Idle state (#571).** The virtual screen stays plugged in, so Windows falls back to it whenever the TV
